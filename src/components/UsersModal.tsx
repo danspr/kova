@@ -7,7 +7,7 @@ interface UsersModalProps {
   open: boolean;
   onClose: () => void;
   currentUser: UserProfile;
-  authToken: string;
+  authToken: string | null;
   onSignOut: () => void;
 }
 
@@ -31,12 +31,23 @@ export const UsersModal: React.FC<UsersModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const buildAuthHeaders = useCallback(
+    (includeJson = false): Record<string, string> => {
+      const headers: Record<string, string> = {'X-Requested-With': 'KovaSPA'};
+      if (includeJson) headers['Content-Type'] = 'application/json';
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      return headers;
+    },
+    [authToken]
+  );
+
   const loadUsers = useCallback(async () => {
     if (!isAdmin) return;
     setLoadingUsers(true);
     try {
       const res = await fetch('/api/users', {
-        headers: {Authorization: `Bearer ${authToken}`},
+        credentials: 'same-origin',
+        headers: buildAuthHeaders(false),
       });
       if (res.ok) {
         const list = (await res.json()) as UserProfile[];
@@ -47,7 +58,7 @@ export const UsersModal: React.FC<UsersModalProps> = ({
     } finally {
       setLoadingUsers(false);
     }
-  }, [isAdmin, authToken]);
+  }, [isAdmin, buildAuthHeaders]);
 
   useEffect(() => {
     if (!open) return;
@@ -69,10 +80,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
     try {
       const res = await fetch('/api/users', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'same-origin',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({
           username: username.trim(),
           display_name: displayName.trim() || username.trim(),
@@ -105,10 +114,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
     try {
       const res = await fetch(`/api/users/${userId}/password`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'same-origin',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({password: resetPassword}),
       });
       const body = (await res.json()) as {updated?: boolean; error?: string};
@@ -131,7 +138,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
     try {
       const res = await fetch(`/api/users/${userId}`, {
         method: 'DELETE',
-        headers: {Authorization: `Bearer ${authToken}`},
+        credentials: 'same-origin',
+        headers: buildAuthHeaders(false),
       });
       const body = (await res.json()) as {deleted?: boolean; error?: string};
       if (!res.ok) {

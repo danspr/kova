@@ -40,7 +40,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'KovaSPA',
+        },
         body: JSON.stringify(body),
       });
       const data = (await res.json()) as {token?: string; user?: UserProfile; error?: string};

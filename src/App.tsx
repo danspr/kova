@@ -54,18 +54,24 @@ export default function App() {
   const [allocateTarget, setAllocateTarget] = useState<WishlistItem | null>(null);
   const [usersModalOpen, setUsersModalOpen] = useState(false);
 
+  const signedInUserId = currentUser?.id ?? null;
+
   const apiJson = useCallback(
     async <T,>(url: string, options?: RequestInit): Promise<T> => {
-      if (!authToken) {
-        throw new Error('Authentication required.');
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'KovaSPA',
+      };
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
       }
       const res = await fetch(url, {
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-          ...(options?.headers || {}),
-        },
+        credentials: 'same-origin',
         ...options,
+        headers: {
+          ...headers,
+          ...((options?.headers as Record<string, string> | undefined) || {}),
+        },
       });
       if (res.status === 401) {
         setAuthToken(null);
@@ -88,17 +94,34 @@ export default function App() {
     [authToken]
   );
 
-  // Check whether a local admin exists or ADMIN_PASSCODE is configured on boot
+  // Restore active HttpOnly cookie session and check admin bootstrap state on boot
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/status')
-      .then((res) => (res.ok ? res.json() : {hasAdmin: true, envAdminConfigured: false}))
-      .then((body: {hasAdmin?: boolean; envAdminConfigured?: boolean}) => {
-        if (active) {
+    fetch('/api/auth/status', {
+      credentials: 'same-origin',
+      headers: {'X-Requested-With': 'KovaSPA'},
+    })
+      .then((res) =>
+        res.ok
+          ? res.json()
+          : {hasAdmin: true, envAdminConfigured: false, authenticated: false, user: null}
+      )
+      .then(
+        (body: {
+          hasAdmin?: boolean;
+          envAdminConfigured?: boolean;
+          authenticated?: boolean;
+          user?: UserProfile | null;
+        }) => {
+          if (!active) return;
           setHasAdmin(Boolean(body.hasAdmin));
           setEnvAdminConfigured(Boolean(body.envAdminConfigured));
+          if (body.authenticated && body.user) {
+            setCurrentUser(body.user);
+            setHasAdmin(true);
+          }
         }
-      })
+      )
       .catch(() => {})
       .finally(() => {
         if (active) setAuthChecking(false);
@@ -109,11 +132,19 @@ export default function App() {
   }, []);
 
   const loadDashboard = useCallback(async () => {
-    if (!authToken) return;
+    if (!signedInUserId) return;
     try {
       const payload = await apiJson<KovaDashboardPayload>('/api/dashboard');
       setData(payload);
-      setCurrentUser(payload.user);
+      setCurrentUser((prev) =>
+        prev &&
+        prev.id === payload.user.id &&
+        prev.username === payload.user.username &&
+        prev.display_name === payload.user.display_name &&
+        prev.role === payload.user.role
+          ? prev
+          : payload.user
+      );
       setError(null);
       void syncSchedulesToServiceWorker(
         payload.subscriptions,
@@ -124,24 +155,24 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [authToken, apiJson]);
+  }, [signedInUserId, apiJson]);
 
   useEffect(() => {
-    if (!authToken) return;
+    if (!signedInUserId) return;
     setLoading(true);
     void loadDashboard();
-  }, [authToken, loadDashboard]);
+  }, [signedInUserId, loadDashboard]);
 
   // Background reminder poll every 60 seconds while signed in
   useEffect(() => {
-    if (!authToken) return;
+    if (!signedInUserId) return;
     const interval = window.setInterval(() => {
       if (data?.settings.background_reminders_enabled) {
         void loadDashboard();
       }
     }, 60_000);
     return () => window.clearInterval(interval);
-  }, [authToken, data?.settings.background_reminders_enabled, loadDashboard]);
+  }, [signedInUserId, data?.settings.background_reminders_enabled, loadDashboard]);
 
   const handleAuthenticated = (token: string, user: UserProfile) => {
     setAuthToken(token);
@@ -150,8 +181,17 @@ export default function App() {
     setError(null);
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     setUsersModalOpen(false);
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {'X-Requested-With': 'KovaSPA'},
+      });
+    } catch {
+      // ignore network failures during sign-out
+    }
     setAuthToken(null);
     setCurrentUser(null);
     setData(null);
@@ -166,7 +206,7 @@ export default function App() {
     );
   }
 
-  if (!authToken || !currentUser) {
+  if (!currentUser) {
     return (
       <AuthView
         hasAdmin={hasAdmin}

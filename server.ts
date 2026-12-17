@@ -16,12 +16,15 @@ import {
 seedInitialData();
 
 const app = express();
+app.set('trust proxy', 1);
 const parsedPort = Number(process.env.PORT);
 const PORT =
   Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
     ? Math.trunc(parsedPort)
     : 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'kova_session';
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 app.use(express.json({limit: '1mb'}));
 
@@ -86,7 +89,87 @@ function createAuthToken(userId: number, username: string): string {
   return `${payload}.${sig}`;
 }
 
-function verifyAuthToken(token: string): {uid: number; uname: string; role: 'admin' | 'user'} | null {
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (proto === 'https') return true;
+  const origin = String(req.headers.origin || '').toLowerCase();
+  return origin.startsWith('https://');
+}
+
+function buildSessionCookie(req: Request, value: string, maxAgeSeconds: number): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`,
+    'HttpOnly',
+  ];
+  if (maxAgeSeconds <= 0) {
+    parts.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+  }
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  return parts.join('; ');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  res.setHeader('Set-Cookie', buildSessionCookie(req, token, SESSION_MAX_AGE_SECONDS));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  res.setHeader('Set-Cookie', buildSessionCookie(req, '', 0));
+}
+
+function isSameOriginOrCustomHeader(req: Request): boolean {
+  const xRequestedWith = String(req.headers['x-requested-with'] || '').trim();
+  const origin = String(req.headers.origin || '').trim();
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      if (!hostHeader || parsed.host.toLowerCase() !== hostHeader) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return xRequestedWith === 'KovaSPA' || xRequestedWith === 'XMLHttpRequest';
+}
+
+function verifyAuthToken(
+  token: string
+): {uid: number; uname: string; role: 'admin' | 'user'; exp: number} | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -121,22 +204,50 @@ function verifyAuthToken(token: string): {uid: number; uname: string; role: 'adm
       uid: user.id,
       uname: user.username,
       role: user.role === 'admin' ? 'admin' : 'user',
+      exp: parsed.exp,
     };
   } catch {
     return null;
   }
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+function extractAuthFromRequest(req: Request): {
+  verified: {uid: number; uname: string; role: 'admin' | 'user'; exp: number} | null;
+  source: 'bearer' | 'cookie' | null;
+  hasCookie: boolean;
+} {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({error: 'Authentication required.'});
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const verified = verifyAuthToken(token);
+    if (verified) {
+      return {verified, source: 'bearer', hasCookie: false};
+    }
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const verified = verifyAuthToken(cookieToken);
+    if (verified) {
+      return {verified, source: 'cookie', hasCookie: true};
+    }
+    return {verified: null, source: null, hasCookie: true};
+  }
+  return {verified: null, source: null, hasCookie: false};
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const {verified, source} = extractAuthFromRequest(req);
+  if (!verified || !source) {
+    res.status(401).json({error: 'Invalid or expired session.'});
     return;
   }
-  const token = authHeader.slice(7).trim();
-  const verified = verifyAuthToken(token);
-  if (!verified) {
-    res.status(401).json({error: 'Invalid or expired session.'});
+  if (
+    source === 'cookie' &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase()) &&
+    !isSameOriginOrCustomHeader(req)
+  ) {
+    res.status(403).json({error: 'Cross-site request blocked.'});
     return;
   }
   req.userId = verified.uid;
@@ -308,14 +419,48 @@ function ensureConfiguredAdminUser() {
 ensureConfiguredAdminUser();
 
 // Auth endpoints
-app.get('/api/auth/status', (_req, res) => {
+app.get('/api/auth/status', (req, res) => {
   const adminRow = db.prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'").get() as {cnt: number};
   const userRow = db.prepare('SELECT COUNT(*) as cnt FROM users').get() as {cnt: number};
   const envAdminConfigured = getConfiguredAdminPassword().length > 0;
+
+  const {verified, hasCookie} = extractAuthFromRequest(req);
+  let activeUser: {
+    id: number;
+    username: string;
+    display_name: string;
+    role: 'admin' | 'user';
+    created_at: string;
+  } | null = null;
+
+  if (verified) {
+    const row = db
+      .prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?')
+      .get(verified.uid) as
+      | {id: number; username: string; display_name: string; role: string; created_at: string}
+      | undefined;
+    if (row) {
+      activeUser = {
+        id: row.id,
+        username: row.username,
+        display_name: row.display_name,
+        role: row.role === 'admin' ? 'admin' : 'user',
+        created_at: row.created_at,
+      };
+      // Sliding session refresh on reload so active users stay signed in
+      const refreshedToken = createAuthToken(row.id, row.username);
+      setSessionCookie(req, res, refreshedToken);
+    }
+  } else if (hasCookie) {
+    clearSessionCookie(req, res);
+  }
+
   res.json({
     hasAdmin: adminRow.cnt > 0 || envAdminConfigured,
     envAdminConfigured,
     hasUsers: userRow.cnt > 0,
+    authenticated: Boolean(activeUser),
+    user: activeUser,
   });
 });
 
@@ -391,6 +536,7 @@ app.post('/api/auth/admin-setup', (req, res) => {
 
   runSubscriptionReminderCheck(outcome.user.id);
   const token = createAuthToken(outcome.user.id, outcome.user.username);
+  setSessionCookie(req, res, token);
   res.status(201).json({token, user: outcome.user});
 });
 
@@ -418,6 +564,7 @@ app.post('/api/auth/login', (req, res) => {
       return;
     }
     const token = createAuthToken(adminUser.id, adminUser.username);
+    setSessionCookie(req, res, token);
     res.json({token, user: adminUser});
     return;
   }
@@ -445,6 +592,7 @@ app.post('/api/auth/login', (req, res) => {
   runSubscriptionReminderCheck(userRow.id);
 
   const token = createAuthToken(userRow.id, userRow.username);
+  setSessionCookie(req, res, token);
   res.json({
     token,
     user: {
@@ -455,6 +603,15 @@ app.post('/api/auth/login', (req, res) => {
       created_at: userRow.created_at,
     },
   });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  if (!isSameOriginOrCustomHeader(req)) {
+    res.status(403).json({error: 'Cross-site request blocked.'});
+    return;
+  }
+  clearSessionCookie(req, res);
+  res.json({signedOut: true});
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
