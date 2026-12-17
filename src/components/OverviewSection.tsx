@@ -106,65 +106,65 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   return (
     <div className="space-y-6">
       {/* KPI Strip */}
-      <section aria-label="Financial summary" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Monthly Recurring</span>
-            <CalendarClock className="w-4 h-4 text-slate-400" />
+      <section aria-label="Financial summary" className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs font-medium text-slate-500">
+            <span className="truncate">Monthly Recurring</span>
+            <CalendarClock className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
-          <p className="mt-2.5 text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums">
+          <p className="mt-2 sm:mt-2.5 text-base sm:text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums truncate">
             {formatIDR(monthlyRunRate)}
           </p>
-          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            {activeSubs.length} active plans · {formatIDR(monthlyRunRate * 12)}/yr
+          <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
+            {activeSubs.length} active · {formatIDR(monthlyRunRate * 12)}/yr
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Due Reminders</span>
-            <Bell className={`w-4 h-4 ${urgentSubs.length > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs font-medium text-slate-500">
+            <span className="truncate">Due Reminders</span>
+            <Bell className={`w-4 h-4 shrink-0 ${urgentSubs.length > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
           </div>
-          <p className="mt-2.5 text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums">
+          <p className="mt-2 sm:mt-2.5 text-base sm:text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums truncate">
             {urgentSubs.length} {urgentSubs.length === 1 ? 'bill' : 'bills'}
           </p>
-          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+          <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
             {urgentSubs.length > 0 ? (
-              <span className="text-amber-700 font-medium">{formatIDR(urgentTotalIdr)} due soon</span>
+              <span className="text-amber-700 font-medium">{formatIDR(urgentTotalIdr)} due</span>
             ) : (
               'All schedules on track'
             )}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Wishlist Allocated</span>
-            <Wallet className="w-4 h-4 text-teal-700" />
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs font-medium text-slate-500">
+            <span className="truncate">Wishlist Allocated</span>
+            <Wallet className="w-4 h-4 text-teal-700 shrink-0" />
           </div>
-          <p className="mt-2.5 text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums">
+          <p className="mt-2 sm:mt-2.5 text-base sm:text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums truncate">
             {formatIDR(totalAllocatedIdr)}
           </p>
-          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            {budgetUtilizationPct}% of {formatIDR(budgetCapIdr)} budget pool
+          <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
+            {budgetUtilizationPct}% of {formatIDR(budgetCapIdr)}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Recorded Payments</span>
-            <CheckCircle2 className="w-4 h-4 text-slate-400" />
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs font-medium text-slate-500">
+            <span className="truncate">Recorded Payments</span>
+            <CheckCircle2 className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
-          <p className="mt-2.5 text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums">
+          <p className="mt-2 sm:mt-2.5 text-base sm:text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums truncate">
             {formatIDR(totalPaidIdr)}
           </p>
-          <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
+          <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
             {paidRecords.length} settled ·{' '}
             {data.purchases.filter((p) => p.status === 'paying').length > 0
-              ? `${data.purchases.filter((p) => p.status === 'paying').length} active payoff plans`
+              ? `${data.purchases.filter((p) => p.status === 'paying').length} paying`
               : pendingRecords.length > 0
               ? `${formatIDR(totalPendingIdr)} pending`
-              : 'All paid in full'}
+              : 'All paid'}
           </p>
         </div>
       </section>
@@ -234,7 +234,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
                 {urgentSubs.map(({sub, meta}) => (
                   <div
                     key={`sub-${sub.id}`}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 hover:bg-slate-50/70 transition-colors"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-4 hover:bg-slate-50/70 transition-colors"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -261,7 +261,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
                         <span>{sub.payment_method}</span>
                       </p>
                     </div>
-                    <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
                       <span className="text-sm font-semibold text-slate-900 font-mono tabular-nums">
                         {formatIDR(sub.cost_idr)}
                       </span>
@@ -269,7 +269,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
                         type="button"
                         disabled={payingId === sub.id}
                         onClick={() => handleMarkPaid(sub)}
-                        className="min-h-[40px] px-3.5 py-2 rounded-lg bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                        className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl sm:rounded-lg bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 active:scale-[0.98] disabled:opacity-60 transition-all whitespace-nowrap shrink-0"
                       >
                         {payingId === sub.id ? 'Recording...' : 'Mark Paid'}
                       </button>
@@ -442,46 +442,76 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-100 text-xs font-medium text-slate-500 bg-slate-50/50">
-                  <th className="py-3 px-6">Product</th>
-                  <th className="py-3 px-4">Type &amp; Method</th>
-                  <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-6 text-right">Amount (IDR)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {data.payments.slice(0, 5).map((rec) => (
-                  <tr key={rec.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3.5 px-6">
-                      <p className="font-medium text-slate-900">{rec.product_name}</p>
-                      <p className="text-xs text-slate-500">
-                        {rec.merchant || rec.category}
-                        {rec.reference_code ? ` · ${rec.reference_code}` : ''}
-                      </p>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-slate-600">
-                      <span className="capitalize">{rec.payment_type}</span> · {rec.payment_method}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                      {formatDateID(rec.payment_date)}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs font-medium">
-                      <span className={rec.status === 'paid' ? 'text-teal-700' : 'text-amber-700'}>
-                        {rec.status === 'paid' ? 'Paid' : 'Pending'}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-6 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+          <>
+            {/* Mobile Tap List */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {data.payments.slice(0, 5).map((rec) => (
+                <div key={rec.id} className="px-4 py-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 truncate">{rec.product_name}</p>
+                    <p className="mt-0.5 text-xs text-slate-500 truncate">
+                      <span className="capitalize">{rec.payment_type}</span> · {rec.payment_method} ·{' '}
+                      <span className="font-mono tabular-nums">{formatDateID(rec.payment_date)}</span>
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-sm font-mono tabular-nums font-semibold text-slate-900">
                       {formatIDR(rec.amount_idr)}
-                    </td>
+                    </p>
+                    <p
+                      className={`mt-0.5 text-[11px] font-medium ${
+                        rec.status === 'paid' ? 'text-teal-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {rec.status === 'paid' ? 'Paid' : 'Pending'}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-100 text-xs font-medium text-slate-500 bg-slate-50/50">
+                    <th className="py-3 px-6">Product</th>
+                    <th className="py-3 px-4">Type &amp; Method</th>
+                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-6 text-right">Amount (IDR)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {data.payments.slice(0, 5).map((rec) => (
+                    <tr key={rec.id} className="hover:bg-slate-50/60 transition-colors">
+                      <td className="py-3.5 px-6">
+                        <p className="font-medium text-slate-900">{rec.product_name}</p>
+                        <p className="text-xs text-slate-500">
+                          {rec.merchant || rec.category}
+                          {rec.reference_code ? ` · ${rec.reference_code}` : ''}
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-600">
+                        <span className="capitalize">{rec.payment_type}</span> · {rec.payment_method}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {formatDateID(rec.payment_date)}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-medium">
+                        <span className={rec.status === 'paid' ? 'text-teal-700' : 'text-amber-700'}>
+                          {rec.status === 'paid' ? 'Paid' : 'Pending'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-6 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                        {formatIDR(rec.amount_idr)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
     </div>

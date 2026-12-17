@@ -57,8 +57,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center items-center p-4 sm:p-6">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
+    <div className="min-h-[100dvh] pt-safe pb-safe bg-slate-50 text-slate-900 flex flex-col justify-center items-center p-4 sm:p-6">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-xs">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <img src="/icon.svg" alt="Kova" className="w-9 h-9 rounded-xl shrink-0" />

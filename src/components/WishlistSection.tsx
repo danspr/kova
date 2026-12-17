@@ -340,7 +340,7 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto no-scrollbar">
           {(
             [
               {id: 'all', label: `All (${items.length})`},
@@ -353,7 +353,7 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 filter === tab.id
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -373,13 +373,13 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search wishlist..."
               aria-label="Search wishlist"
-              className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+              className="w-full min-h-[44px] pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             />
           </div>
           <button
             type="button"
             onClick={openCreateModal}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="hidden lg:inline-flex min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>Add Wishlist</span>
@@ -413,7 +413,7 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
             return (
               <article
                 key={item.id}
-                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6"
+                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 sm:p-6"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
@@ -440,7 +440,7 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label={`Open link for ${item.name}`}
-                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                          className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
                         >
                           <ExternalLink className="w-4 h-4" />
                         </a>
@@ -449,7 +449,7 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
                         type="button"
                         onClick={() => openEditModal(item)}
                         aria-label={`Edit ${item.name}`}
-                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                        className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
@@ -457,7 +457,7 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
                         type="button"
                         onClick={() => onDelete(item.id)}
                         aria-label={`Delete ${item.name}`}
-                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                        className="min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -513,7 +513,7 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
                 </div>
 
                 {/* Action Footer */}
-                <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
+                <div className="mt-4 sm:mt-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-2.5">
                   {item.status === 'purchased' ? (
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
                       <CheckCircle2 className="w-4 h-4" />
@@ -524,14 +524,14 @@ export const WishlistSection: React.FC<WishlistSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => openAllocateModal(item)}
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                        className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 hover:bg-slate-50 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
                       >
                         Allocate Budget
                       </button>
                       <button
                         type="button"
                         onClick={() => openPurchaseModal(item)}
-                        className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                        className={`flex-1 sm:flex-initial min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium active:scale-[0.98] transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
                           item.status === 'ready'
                             ? 'bg-teal-700 text-white hover:bg-teal-800'
                             : 'bg-slate-900 text-white hover:bg-slate-800'

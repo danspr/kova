@@ -210,31 +210,30 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Metric Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Monthly Equivalent Cost</p>
-          <p className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">Monthly Equivalent</p>
+          <p className="mt-2 text-base sm:text-2xl font-bold text-slate-900 font-mono tabular-nums truncate">
             {formatIDR(monthlyTotal)}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {formatIDR(monthlyTotal * 12)} projected per year
+          <p className="mt-1 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
+            {formatIDR(monthlyTotal * 12)}/yr
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Active Reminder Queue</p>
-          <p className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">Due Reminders</p>
+          <p className="mt-2 text-base sm:text-2xl font-bold text-slate-900 font-mono tabular-nums truncate">
             {dueSoonList.length} {dueSoonList.length === 1 ? 'reminder' : 'reminders'}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            Total due soon:{' '}
-            {formatIDR(dueSoonList.reduce((sum, s) => sum + s.cost_idr, 0))}
+          <p className="mt-1 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
+            Due: {formatIDR(dueSoonList.reduce((sum, s) => sum + s.cost_idr, 0))}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Subscriptions Tracked</p>
-          <p className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
+        <div className="col-span-2 sm:col-span-1 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500">Subscriptions Tracked</p>
+          <p className="mt-2 text-lg sm:text-2xl font-bold text-slate-900 font-mono tabular-nums">
             {activeSubs.length} active
           </p>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
@@ -372,7 +371,7 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
 
       {/* Controls Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto no-scrollbar">
           {(
             [
               {id: 'all', label: `All (${subscriptions.length})`},
@@ -385,7 +384,7 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 filter === tab.id
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -405,13 +404,13 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search subscriptions..."
               aria-label="Search subscriptions"
-              className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+              className="w-full min-h-[44px] pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             />
           </div>
           <button
             type="button"
             onClick={openCreateModal}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="hidden lg:inline-flex min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>Add Subscription</span>
@@ -438,8 +437,107 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <>
+            {/* Mobile Card List (One-hand thumb targets, no horizontal scroll) */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {filteredSubs.map((sub) => {
+                const meta = getSubscriptionUrgency(sub);
+                const isBusy = busyId === sub.id;
+                return (
+                  <div key={sub.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 truncate">{sub.name}</p>
+                        <p className="mt-0.5 text-xs text-slate-500 truncate">
+                          {sub.provider} · {sub.payment_method}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="text-sm font-mono tabular-nums font-semibold text-slate-900">
+                          {formatIDR(sub.cost_idr)}
+                        </p>
+                        <p className="text-[11px] text-slate-500 capitalize">{sub.billing_cycle}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono tabular-nums text-slate-600">
+                        Due {formatDateID(sub.next_due_date)}
+                      </span>
+                      <span className="font-medium inline-flex items-center gap-1">
+                        {meta.urgency === 'overdue' && (
+                          <>
+                            <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                            <span className="text-rose-700">{meta.label}</span>
+                          </>
+                        )}
+                        {meta.urgency === 'due_soon' && (
+                          <>
+                            <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            <span className="text-amber-700">{meta.label}</span>
+                          </>
+                        )}
+                        {meta.urgency === 'upcoming' && (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5 text-teal-600" />
+                            <span className="text-slate-600">{meta.label}</span>
+                          </>
+                        )}
+                        {meta.urgency === 'paused' && (
+                          <span className="text-slate-500">{meta.label}</span>
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      {sub.status === 'active' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleMarkPaid(sub)}
+                          className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 active:scale-[0.98] disabled:opacity-60 transition-all"
+                        >
+                          {isBusy ? 'Saving...' : 'Mark Paid'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleTogglePause(sub)}
+                        aria-label={sub.status === 'active' ? 'Pause subscription' : 'Resume subscription'}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 active:bg-slate-100"
+                      >
+                        {sub.status === 'active' ? (
+                          <PauseCircle className="w-4 h-4" />
+                        ) : (
+                          <PlayCircle className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(sub)}
+                        aria-label={`Edit ${sub.name}`}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 active:bg-slate-100"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDelete(sub.id)}
+                        aria-label={`Delete ${sub.name}`}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-rose-600 active:bg-rose-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/50 text-xs font-medium text-slate-500">
                   <th className="py-3.5 px-6">Service</th>
@@ -553,8 +651,9 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
                   );
                 })}
               </tbody>
-            </table>
-          </div>
+              </table>
+            </div>
+          </>
         )}
       </div>
 

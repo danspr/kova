@@ -551,30 +551,30 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Metric Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Outstanding Borrowed Balance</p>
-          <p className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">Borrowed Balance</p>
+          <p className="mt-2 text-base sm:text-2xl font-bold text-slate-900 font-mono tabular-nums truncate">
             {formatIDR(totalOutstandingIdr)}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {payingCount} {payingCount === 1 ? 'product' : 'products'} currently paying off
+          <p className="mt-1 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
+            {payingCount} {payingCount === 1 ? 'product' : 'products'} paying off
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Total Settled (All Payments)</p>
-          <p className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">Total Settled</p>
+          <p className="mt-2 text-base sm:text-2xl font-bold text-slate-900 font-mono tabular-nums truncate">
             {formatIDR(totalSettledAllIdr)}
           </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {payments.filter((p) => p.status === 'paid').length} completed payment entries
+          <p className="mt-1 text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
+            {payments.filter((p) => p.status === 'paid').length} paid entries
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Purchase Completion</p>
-          <p className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
+        <div className="col-span-2 sm:col-span-1 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-slate-500">Purchase Completion</p>
+          <p className="mt-2 text-lg sm:text-2xl font-bold text-slate-900 font-mono tabular-nums">
             {paidPurchaseCount} / {purchases.length} paid
           </p>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
@@ -584,7 +584,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
       </div>
 
       {/* Borrowed Account Owed Balances Strip */}
-      <section className="rounded-2xl border border-slate-200 bg-white px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <section className="rounded-2xl border border-slate-200 bg-white px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div className="min-w-0">
           <p className="text-xs font-medium text-slate-500">Remaining Owed by Borrowed Account</p>
           {accountBalances.length === 0 ? (
@@ -610,7 +610,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
         <button
           type="button"
           onClick={() => setAccountsModalOpen(true)}
-          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
+          className="min-h-[44px] sm:min-h-[40px] w-full sm:w-auto px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 active:bg-slate-100 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
         >
           <Landmark className="w-4 h-4 text-slate-500" />
           <span>Funding Accounts ({fundingAccounts.length})</span>
@@ -619,12 +619,12 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
 
       {/* Controls Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
             <button
               type="button"
               onClick={() => setViewMode('purchases')}
-              className={`min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[40px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 viewMode === 'purchases'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -635,7 +635,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('ledger')}
-              className={`min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[40px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 viewMode === 'ledger'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -646,7 +646,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
           </div>
 
           {viewMode === 'purchases' ? (
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto no-scrollbar">
               {(
                 [
                   {id: 'all', label: 'All'},
@@ -658,7 +658,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setPurchaseFilter(tab.id)}
-                  className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                     purchaseFilter === tab.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -669,7 +669,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
               ))}
             </div>
           ) : (
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto no-scrollbar">
               {(
                 [
                   {id: 'all', label: 'All Types'},
@@ -683,7 +683,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setTypeFilter(tab.id)}
-                  className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                     typeFilter === tab.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -705,7 +705,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search product or account..."
               aria-label="Search purchases and payments"
-              className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+              className="w-full min-h-[44px] pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
             />
           </div>
 
@@ -714,7 +714,8 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
               <button
                 type="button"
                 onClick={handleExportCSV}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                aria-label="Export CSV"
+                className="min-h-[44px] sm:min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" />
                 <span className="hidden sm:inline">CSV</span>
@@ -727,7 +728,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
                   setStandaloneError(null);
                   setStandaloneModalOpen(true);
                 }}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[44px] sm:min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
               >
                 + Log Entry
               </button>
@@ -737,7 +738,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
           <button
             type="button"
             onClick={openNewPurchaseModal}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="hidden lg:inline-flex min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>New Purchase</span>
@@ -773,7 +774,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
                   key={purchase.id}
                   className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
                 >
-                  <div className="p-6">
+                  <div className="p-4 sm:p-6">
                     <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2.5">
@@ -813,12 +814,12 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0">
                         {!isPaid && (
                           <button
                             type="button"
                             onClick={() => openAddInstallmentModal(purchase, remainingIdr)}
-                            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                            className="flex-1 md:flex-initial min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             <span>Add Payment</span>
@@ -828,7 +829,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
                           type="button"
                           onClick={() => openEditPurchaseModal(purchase)}
                           aria-label={`Edit ${purchase.product_name}`}
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                          className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 md:border-transparent text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
@@ -836,7 +837,7 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
                           type="button"
                           onClick={() => onDeletePurchase(purchase.id)}
                           aria-label={`Delete ${purchase.product_name}`}
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                          className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 md:border-transparent text-slate-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1006,7 +1007,72 @@ export const PaymentsSection: React.FC<PaymentsSectionProps> = ({
         </div>
       ) : (
         <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Mobile Payment Records List */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {filteredPayments.map((rec) => (
+              <div key={rec.id} className="p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-900 truncate">{rec.product_name}</p>
+                    <p className="mt-0.5 text-xs text-slate-500 truncate">
+                      <span className="capitalize">{rec.payment_type}</span> · {rec.payment_method}
+                      {rec.merchant ? ` · ${rec.merchant}` : ''}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-sm font-mono tabular-nums font-semibold text-slate-900">
+                      {formatIDR(rec.amount_idr)}
+                    </p>
+                    <p
+                      className={`mt-0.5 text-[11px] font-medium ${
+                        rec.status === 'paid' ? 'text-teal-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {rec.status === 'paid' ? 'Paid' : 'Pending'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                  <span className="font-mono tabular-nums">{formatDateID(rec.payment_date)}</span>
+                  {rec.reference_code && (
+                    <span className="font-mono truncate max-w-[160px]">{rec.reference_code}</span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  {rec.status === 'pending' && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdatePayment(rec.id, {status: 'paid'})}
+                      className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 active:scale-[0.98] transition-all"
+                    >
+                      Mark Paid
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openEditPaymentModal(rec)}
+                    aria-label={`Edit payment for ${rec.product_name}`}
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 active:bg-slate-100"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeletePayment(rec.id)}
+                    aria-label={`Delete payment for ${rec.product_name}`}
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-rose-600 active:bg-rose-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/50 text-xs font-medium text-slate-500">

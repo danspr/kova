@@ -160,7 +160,7 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div className="min-h-[100dvh] bg-slate-50 flex items-center justify-center p-6">
         <div className="text-sm text-slate-500">Loading Kova...</div>
       </div>
     );
@@ -504,7 +504,7 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Top Bar Contract */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-8">
+        <header className="sticky top-0 z-30 h-14 pt-safe lg:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 sm:gap-8">
           <div className="flex items-center gap-2.5 min-w-0">
             <img src="/icon.svg" alt="Kova" className="w-7 h-7 rounded-lg lg:hidden shrink-0" />
             <h1 className="font-display text-base lg:text-lg font-semibold text-slate-900 truncate">
@@ -517,7 +517,7 @@ export default function App() {
               type="button"
               onClick={() => setUsersModalOpen(true)}
               aria-label="Manage users and account"
-              className="lg:hidden min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+              className="lg:hidden min-h-[44px] min-w-[44px] px-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 active:bg-slate-100 inline-flex items-center justify-center gap-1.5"
             >
               <Users className="w-4 h-4" />
               <span className="hidden sm:inline font-mono">@{currentUser.username}</span>
@@ -528,7 +528,7 @@ export default function App() {
             <button
               type="button"
               onClick={handlePrimaryTopAction}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="hidden lg:inline-flex min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>{primaryActionLabel}</span>
@@ -537,8 +537,8 @@ export default function App() {
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-          <p className="text-xs sm:text-sm text-slate-500 mb-6">
+        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 pb-36 lg:pb-10">
+          <p className="text-xs sm:text-sm text-slate-500 mb-4 sm:mb-6">
             {sectionMeta[activeTab].subtitle}
           </p>
 
@@ -656,10 +656,21 @@ export default function App() {
         </main>
       </div>
 
+      {/* Mobile One-Hand Thumb-Zone Primary Action */}
+      <button
+        type="button"
+        onClick={handlePrimaryTopAction}
+        aria-label={primaryActionLabel}
+        className="lg:hidden fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-30 h-12 px-4 rounded-2xl bg-slate-900 text-xs font-semibold text-white shadow-lg shadow-slate-900/20 active:scale-95 transition-transform inline-flex items-center gap-2"
+      >
+        <Plus className="w-4 h-4 shrink-0" />
+        <span>{primaryActionLabel}</span>
+      </button>
+
       {/* Mobile Fixed Bottom Tab Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[64px] pb-safe bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -669,19 +680,25 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors ${
+              className={`relative flex flex-col items-center justify-center min-h-[56px] active:scale-95 transition-all ${
                 active ? 'text-teal-700' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <div className="relative">
-                <Icon className="w-5 h-5" />
+                <Icon className="w-[22px] h-[22px]" strokeWidth={active ? 2.25 : 1.75} />
                 {item.count !== undefined && (
                   <span className="absolute -top-1.5 -right-2.5 text-[10px] font-mono font-bold text-amber-700">
                     {item.count}
                   </span>
                 )}
               </div>
-              <span className="mt-1 text-[10px] font-medium tracking-tight">{item.label}</span>
+              <span
+                className={`mt-1 text-[10px] tracking-tight ${
+                  active ? 'font-semibold text-teal-700' : 'font-medium'
+                }`}
+              >
+                {item.label}
+              </span>
             </button>
           );
         })}
