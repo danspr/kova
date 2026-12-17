@@ -1,17 +1,23 @@
 import React, {useMemo, useState} from 'react';
 import {
   AlertCircle,
-  Bell,
+  BellRing,
   CheckCircle2,
   Clock,
   PauseCircle,
   Pencil,
   PlayCircle,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
-import type {BillingCycle, Subscription, SubscriptionStatus} from '../types/kova';
+import type {
+  BillingCycle,
+  Subscription,
+  SubscriptionReminder,
+  SubscriptionStatus,
+} from '../types/kova';
 import {
   formatDateID,
   formatIDR,
@@ -23,6 +29,11 @@ import {ModalSheet} from './ModalSheet';
 
 interface SubscriptionsSectionProps {
   subscriptions: Subscription[];
+  reminders: SubscriptionReminder[];
+  backgroundRemindersEnabled: boolean;
+  onToggleBackgroundReminders: (enabled: boolean) => Promise<void>;
+  onRunBackgroundCheck: () => Promise<void>;
+  onDismissReminder: (reminderId: number) => Promise<void>;
   onCreate: (payload: Omit<Subscription, 'id' | 'created_at'>) => Promise<void>;
   onUpdate: (id: number, payload: Partial<Subscription>) => Promise<void>;
   onMarkPaid: (sub: Subscription) => Promise<void>;
@@ -49,6 +60,11 @@ const DEFAULT_FORM = {
 
 export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
   subscriptions,
+  reminders,
+  backgroundRemindersEnabled,
+  onToggleBackgroundReminders,
+  onRunBackgroundCheck,
+  onDismissReminder,
   onCreate,
   onUpdate,
   onMarkPaid,
@@ -58,6 +74,11 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
 }) => {
   const [filter, setFilter] = useState<FilterMode>('all');
   const [search, setSearch] = useState('');
+  const [checkingNow, setCheckingNow] = useState(false);
+  const [reminderStatusMsg, setReminderStatusMsg] = useState<string | null>(null);
+  const [notifPermission, setNotifPermission] = useState<string>(
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
   const [editing, setEditing] = useState<Subscription | null>(null);
   const [form, setForm] = useState(DEFAULT_FORM);
   const [saving, setSaving] = useState(false);
@@ -222,6 +243,133 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
         </div>
       </div>
 
+      {/* Background Reminder Runner Panel */}
+      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+        <div className="px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <BellRing className="w-5 h-5 text-teal-700 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Background Subscription Reminders
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Server scheduler and PWA Service Worker monitor all active subscriptions in the background.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleBackgroundReminders(!backgroundRemindersEnabled)}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                backgroundRemindersEnabled
+                  ? 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {backgroundRemindersEnabled ? 'Background Runner: On' : 'Background Runner: Off'}
+            </button>
+
+            {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await Notification.requestPermission();
+                  setNotifPermission(res);
+                  if (res === 'granted') {
+                    setReminderStatusMsg('Browser notifications enabled for background reminders.');
+                  }
+                }}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                Enable Notifications
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={checkingNow}
+              onClick={async () => {
+                setCheckingNow(true);
+                setReminderStatusMsg(null);
+                try {
+                  await onRunBackgroundCheck();
+                  setReminderStatusMsg('Background check completed across all active subscriptions.');
+                } finally {
+                  setCheckingNow(false);
+                }
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingNow ? 'animate-spin' : ''}`} />
+              <span>{checkingNow ? 'Scanning...' : 'Run Check Now'}</span>
+            </button>
+          </div>
+        </div>
+
+        {reminderStatusMsg && (
+          <div className="px-6 py-2.5 bg-slate-50 border-t border-slate-100 text-xs text-slate-600 flex items-center justify-between">
+            <span>{reminderStatusMsg}</span>
+            <button
+              type="button"
+              onClick={() => setReminderStatusMsg(null)}
+              className="font-medium text-slate-500 hover:text-slate-900"
+            >
+              Close
+            </button>
+          </div>
+        )}
+
+        {reminders.length > 0 && (
+          <div className="border-t border-slate-100 divide-y divide-slate-100 bg-amber-50/30">
+            {reminders.map((rem) => {
+              const linkedSub = subscriptions.find((s) => s.id === rem.subscription_id);
+              return (
+                <div
+                  key={rem.id}
+                  className="px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium text-slate-900">{rem.message}</p>
+                    <p className="text-slate-500 mt-0.5">
+                      {rem.provider} · Scheduled {formatDateID(rem.next_due_date)} ·{' '}
+                      <span
+                        className={
+                          rem.urgency === 'overdue'
+                            ? 'text-rose-700 font-medium'
+                            : 'text-amber-700 font-medium'
+                        }
+                      >
+                        {rem.urgency === 'overdue' ? 'Overdue' : 'Due soon'}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {linkedSub && (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkPaid(linkedSub)}
+                        className="min-h-[36px] px-3 py-1 rounded-lg bg-teal-700 text-white font-medium hover:bg-teal-800 whitespace-nowrap shrink-0"
+                      >
+                        Mark Paid
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDismissReminder(rem.id)}
+                      className="min-h-[36px] px-3 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Controls Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
@@ -275,7 +423,7 @@ export const SubscriptionsSection: React.FC<SubscriptionsSectionProps> = ({
       <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
         {filteredSubs.length === 0 ? (
           <div className="p-10 text-center">
-            <Bell className="w-8 h-8 text-slate-300 mx-auto" />
+            <BellRing className="w-8 h-8 text-slate-300 mx-auto" />
             <p className="mt-3 text-sm font-medium text-slate-900">No subscriptions match this view</p>
             <p className="mt-1 text-xs text-slate-500">
               Add a recurring plan with your billing date to get IDR payment reminders.

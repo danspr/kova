@@ -10,6 +10,16 @@ export type PaymentStatus = 'paid' | 'pending';
 export type FundingAccountType = 'savings' | 'credit_card' | 'paylater' | 'personal_loan' | 'other';
 export type PurchasePayoffStatus = 'paying' | 'paid';
 
+export type UserRole = 'admin' | 'user';
+
+export interface UserProfile {
+  id: number;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  created_at: string;
+}
+
 export interface Subscription {
   id: number;
   name: string;
@@ -23,6 +33,20 @@ export interface Subscription {
   auto_pay: number;
   payment_method: string;
   notes: string;
+  created_at: string;
+}
+
+export interface SubscriptionReminder {
+  id: number;
+  subscription_id: number;
+  subscription_name: string;
+  provider: string;
+  cost_idr: number;
+  next_due_date: string;
+  reminder_date: string;
+  urgency: 'overdue' | 'due_soon';
+  message: string;
+  is_dismissed: number;
   created_at: string;
 }
 
@@ -93,10 +117,13 @@ export interface PaymentRecord {
 
 export interface KovaSettings {
   monthly_wishlist_budget_idr: number;
+  background_reminders_enabled: boolean;
 }
 
 export interface KovaDashboardPayload {
+  user: UserProfile;
   subscriptions: Subscription[];
+  reminders: SubscriptionReminder[];
   wishlist: WishlistItem[];
   allocations: WishlistAllocation[];
   fundingAccounts: FundingAccount[];

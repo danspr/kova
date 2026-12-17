@@ -14,8 +14,18 @@ db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     provider TEXT NOT NULL,
     category TEXT NOT NULL,
@@ -30,8 +40,21 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS subscription_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+    reminder_date TEXT NOT NULL,
+    urgency TEXT NOT NULL CHECK (urgency IN ('overdue', 'due_soon')),
+    message TEXT NOT NULL,
+    is_dismissed INTEGER NOT NULL DEFAULT 0 CHECK (is_dismissed IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(subscription_id, reminder_date)
+  );
+
   CREATE TABLE IF NOT EXISTS wishlist_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     category TEXT NOT NULL,
     target_price_idr INTEGER NOT NULL CHECK (target_price_idr > 0),
@@ -47,6 +70,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS wishlist_allocations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     wishlist_item_id INTEGER NOT NULL REFERENCES wishlist_items(id) ON DELETE CASCADE,
     amount_idr INTEGER NOT NULL,
     note TEXT NOT NULL DEFAULT '',
@@ -55,7 +79,8 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS funding_accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
     account_type TEXT NOT NULL DEFAULT 'savings' CHECK (account_type IN ('savings', 'credit_card', 'paylater', 'personal_loan', 'other')),
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -63,6 +88,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS product_purchases (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     product_name TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'Tech & Gear',
     merchant TEXT NOT NULL DEFAULT '',
@@ -79,6 +105,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS payment_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     product_name TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'Product Purchase',
     amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),
@@ -101,12 +128,43 @@ db.exec(`
   );
 `);
 
-// Safe migration for existing payment_records tables created before product_purchase_id existed
-const paymentCols = db.prepare("PRAGMA table_info('payment_records')").all() as Array<{name: string}>;
-if (!paymentCols.some((c) => c.name === 'product_purchase_id')) {
-  db.exec(
-    'ALTER TABLE payment_records ADD COLUMN product_purchase_id INTEGER REFERENCES product_purchases(id) ON DELETE CASCADE'
-  );
+function ensureColumn(tableName: string, colName: string, colDef: string): void {
+  const cols = db.prepare(`PRAGMA table_info('${tableName}')`).all() as Array<{name: string}>;
+  if (!cols.some((c) => c.name === colName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef}`);
+  }
+}
+
+ensureColumn('users', 'role', "TEXT NOT NULL DEFAULT 'user'");
+ensureColumn('subscriptions', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+ensureColumn('wishlist_items', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+ensureColumn('wishlist_allocations', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+ensureColumn('funding_accounts', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+ensureColumn('product_purchases', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+ensureColumn('payment_records', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+ensureColumn('payment_records', 'product_purchase_id', 'INTEGER REFERENCES product_purchases(id) ON DELETE CASCADE');
+
+// Migrate funding_accounts table if it still has a global UNIQUE(name) constraint instead of per-user uniqueness
+const faSqlRow = db
+  .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='funding_accounts'")
+  .get() as {sql?: string} | undefined;
+if (faSqlRow?.sql && faSqlRow.sql.includes('name TEXT NOT NULL UNIQUE')) {
+  db.pragma('foreign_keys = OFF');
+  db.exec(`
+    CREATE TABLE funding_accounts_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      account_type TEXT NOT NULL DEFAULT 'savings' CHECK (account_type IN ('savings', 'credit_card', 'paylater', 'personal_loan', 'other')),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO funding_accounts_new (id, user_id, name, account_type, notes, created_at)
+    SELECT id, user_id, name, account_type, notes, created_at FROM funding_accounts;
+    DROP TABLE funding_accounts;
+    ALTER TABLE funding_accounts_new RENAME TO funding_accounts;
+  `);
+  db.pragma('foreign_keys = ON');
 }
 
 function formatOffsetDate(daysOffset: number): string {
@@ -116,6 +174,10 @@ function formatOffsetDate(daysOffset: number): string {
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+export function todayString(): string {
+  return formatOffsetDate(0);
 }
 
 export function recalculatePurchaseStatus(purchaseId: number): void {
@@ -134,6 +196,132 @@ export function recalculatePurchaseStatus(purchaseId: number): void {
   db.prepare('UPDATE product_purchases SET status = ? WHERE id = ?').run(nextStatus, purchaseId);
 }
 
+export function assignOrphanDataToUser(userId: number): void {
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE subscriptions SET user_id = ? WHERE user_id IS NULL').run(userId);
+    db.prepare('UPDATE wishlist_items SET user_id = ? WHERE user_id IS NULL').run(userId);
+    db.prepare('UPDATE wishlist_allocations SET user_id = ? WHERE user_id IS NULL').run(userId);
+    db.prepare('UPDATE funding_accounts SET user_id = ? WHERE user_id IS NULL').run(userId);
+    db.prepare('UPDATE product_purchases SET user_id = ? WHERE user_id IS NULL').run(userId);
+    db.prepare('UPDATE payment_records SET user_id = ? WHERE user_id IS NULL').run(userId);
+
+    // Ensure user settings defaults exist
+    const budgetKey = `user_${userId}_monthly_wishlist_budget_idr`;
+    const reminderKey = `user_${userId}_background_reminders_enabled`;
+    const legacyBudget = db
+      .prepare("SELECT value FROM settings WHERE key = 'monthly_wishlist_budget_idr'")
+      .get() as {value: string} | undefined;
+
+    db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(
+      budgetKey,
+      legacyBudget?.value || '25000000'
+    );
+    db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(reminderKey, 'true');
+  });
+  tx();
+}
+
+export function seedStarterAccountsForUser(userId: number): void {
+  const count = (
+    db.prepare('SELECT COUNT(*) as cnt FROM funding_accounts WHERE user_id = ?').get(userId) as {
+      cnt: number;
+    }
+  ).cnt;
+  if (count === 0) {
+    const insertAcct = db.prepare(
+      'INSERT INTO funding_accounts (user_id, name, account_type, notes) VALUES (?, ?, ?, ?)'
+    );
+    insertAcct.run(userId, 'Emergency Fund', 'savings', 'Personal reserve for upfront purchases');
+    insertAcct.run(userId, 'Credit Card', 'credit_card', 'Card balance to repay');
+    insertAcct.run(userId, 'PayLater', 'paylater', 'Monthly paylater limit');
+  }
+
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(
+    `user_${userId}_monthly_wishlist_budget_idr`,
+    '25000000'
+  );
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(
+    `user_${userId}_background_reminders_enabled`,
+    'true'
+  );
+}
+
+export function runSubscriptionReminderCheck(targetUserId?: number): number {
+  const today = todayString();
+  const todayDate = new Date();
+  const todayMidnight = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate());
+
+  const activeSubs = (
+    targetUserId
+      ? db
+          .prepare(
+            "SELECT id, user_id, name, provider, cost_idr, next_due_date, reminder_days_before FROM subscriptions WHERE status = 'active' AND user_id = ?"
+          )
+          .all(targetUserId)
+      : db
+          .prepare(
+            "SELECT id, user_id, name, provider, cost_idr, next_due_date, reminder_days_before FROM subscriptions WHERE status = 'active' AND user_id IS NOT NULL"
+          )
+          .all()
+  ) as Array<{
+    id: number;
+    user_id: number;
+    name: string;
+    provider: string;
+    cost_idr: number;
+    next_due_date: string;
+    reminder_days_before: number;
+  }>;
+
+  let createdCount = 0;
+  const insertReminder = db.prepare(`
+    INSERT OR IGNORE INTO subscription_reminders
+      (user_id, subscription_id, reminder_date, urgency, message)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+
+  const tx = db.transaction(() => {
+    for (const sub of activeSubs) {
+      const settingRow = db
+        .prepare('SELECT value FROM settings WHERE key = ?')
+        .get(`user_${sub.user_id}_background_reminders_enabled`) as {value: string} | undefined;
+      if (settingRow && settingRow.value === 'false') {
+        continue;
+      }
+
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(sub.next_due_date);
+      if (!match) continue;
+      const due = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      const diffDays = Math.round((due.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24));
+
+      if (diffDays <= sub.reminder_days_before) {
+        const urgency = diffDays < 0 ? 'overdue' : 'due_soon';
+        const formattedCost = new Intl.NumberFormat('id-ID', {
+          style: 'currency',
+          currency: 'IDR',
+          maximumFractionDigits: 0,
+        })
+          .format(sub.cost_idr)
+          .replace(/\u00a0/g, ' ');
+
+        const timingText =
+          diffDays < 0
+            ? `overdue by ${Math.abs(diffDays)} day(s)`
+            : diffDays === 0
+            ? 'due today'
+            : `due in ${diffDays} day(s)`;
+
+        const message = `${sub.name} (${formattedCost}) is ${timingText}.`;
+        const info = insertReminder.run(sub.user_id, sub.id, today, urgency, message);
+        if (info.changes > 0) createdCount += 1;
+      }
+    }
+  });
+
+  tx();
+  return createdCount;
+}
+
 export function seedInitialData(): void {
   const upsertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   upsertSetting.run('monthly_wishlist_budget_idr', '25000000');
@@ -141,7 +329,7 @@ export function seedInitialData(): void {
   const accountCount = (db.prepare('SELECT COUNT(*) as cnt FROM funding_accounts').get() as {cnt: number}).cnt;
   if (accountCount === 0) {
     const insertAcct = db.prepare(
-      'INSERT OR IGNORE INTO funding_accounts (name, account_type, notes) VALUES (?, ?, ?)'
+      'INSERT INTO funding_accounts (name, account_type, notes) VALUES (?, ?, ?)'
     );
     insertAcct.run('Emergency Fund (Jenius)', 'savings', 'Personal reserve borrowed for upfront purchases');
     insertAcct.run('BCA Credit Card', 'credit_card', '0% installment / card billing cycle');
@@ -333,7 +521,6 @@ export function seedInitialData(): void {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
-      // Active purchase still being paid back to Emergency Fund
       const p1 = insertPurchase.run(
         'iPad Air M2 256GB Wi-Fi',
         'Tech & Gear',
@@ -347,7 +534,6 @@ export function seedInitialData(): void {
         'Borrowed upfront from emergency fund; paying back in stages'
       ).lastInsertRowid;
 
-      // Active purchase borrowed from BCA Credit Card
       const p2 = insertPurchase.run(
         'IKEA Markus Ergonomic Chair',
         'Home Office',
@@ -361,7 +547,6 @@ export function seedInitialData(): void {
         '2-part repayment to credit card balance'
       ).lastInsertRowid;
 
-      // Completed (paid in full) purchase
       const p3 = insertPurchase.run(
         'Dell UltraSharp 27" 4K Monitor',
         'Home Office',

@@ -6,12 +6,15 @@ import {
   Plus,
   Receipt,
   RefreshCw,
+  Users,
 } from 'lucide-react';
+import {AuthView} from './components/AuthView';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {OverviewSection, type NavTab} from './components/OverviewSection';
 import {PaymentsSection} from './components/PaymentsSection';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {SubscriptionsSection} from './components/SubscriptionsSection';
+import {UsersModal} from './components/UsersModal';
 import {WishlistSection} from './components/WishlistSection';
 import type {
   FundingAccountType,
@@ -21,82 +24,183 @@ import type {
   PaymentType,
   ProductPurchase,
   Subscription,
+  UserProfile,
   WishlistItem,
   WishlistPriority,
 } from './types/kova';
 import {getSubscriptionUrgency} from './utils/format';
-
-const OFFLINE_CACHE_KEY = 'kova_dashboard_cache_v2';
-
-async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers || {}),
-    },
-    ...options,
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as {error?: string};
-      if (body.error) message = body.error;
-    } catch {
-      // ignore parse failure
-    }
-    throw new Error(message);
-  }
-  return (await res.json()) as T;
-}
+import {
+  clearServiceWorkerReminders,
+  syncSchedulesToServiceWorker,
+  triggerServiceWorkerReminderCheck,
+} from './utils/reminders';
 
 export default function App() {
+  // Session token held in React memory only (never stored in localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [hasAdmin, setHasAdmin] = useState(true);
+  const [envAdminConfigured, setEnvAdminConfigured] = useState(false);
+
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [data, setData] = useState<KovaDashboardPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Modal triggers that can be invoked from Overview or Top Bar
   const [addSubOpen, setAddSubOpen] = useState(false);
   const [addWishOpen, setAddWishOpen] = useState(false);
   const [addPaymentOpen, setAddPaymentOpen] = useState(false);
   const [allocateTarget, setAllocateTarget] = useState<WishlistItem | null>(null);
+  const [usersModalOpen, setUsersModalOpen] = useState(false);
+
+  const apiJson = useCallback(
+    async <T,>(url: string, options?: RequestInit): Promise<T> => {
+      if (!authToken) {
+        throw new Error('Authentication required.');
+      }
+      const res = await fetch(url, {
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          ...(options?.headers || {}),
+        },
+        ...options,
+      });
+      if (res.status === 401) {
+        setAuthToken(null);
+        setCurrentUser(null);
+        setData(null);
+        throw new Error('Session expired. Please sign in again.');
+      }
+      if (!res.ok) {
+        let message = `Request failed (${res.status})`;
+        try {
+          const body = (await res.json()) as {error?: string};
+          if (body.error) message = body.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(message);
+      }
+      return (await res.json()) as T;
+    },
+    [authToken]
+  );
+
+  // Check whether a local admin exists or ADMIN_PASSCODE is configured on boot
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status')
+      .then((res) => (res.ok ? res.json() : {hasAdmin: true, envAdminConfigured: false}))
+      .then((body: {hasAdmin?: boolean; envAdminConfigured?: boolean}) => {
+        if (active) {
+          setHasAdmin(Boolean(body.hasAdmin));
+          setEnvAdminConfigured(Boolean(body.envAdminConfigured));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setAuthChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadDashboard = useCallback(async () => {
+    if (!authToken) return;
     try {
       const payload = await apiJson<KovaDashboardPayload>('/api/dashboard');
       setData(payload);
+      setCurrentUser(payload.user);
       setError(null);
-      try {
-        localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(payload));
-      } catch {
-        // ignore storage quota
-      }
+      void syncSchedulesToServiceWorker(
+        payload.subscriptions,
+        payload.settings.background_reminders_enabled
+      );
     } catch (err) {
-      const cached = localStorage.getItem(OFFLINE_CACHE_KEY);
-      if (cached) {
-        try {
-          setData(JSON.parse(cached) as KovaDashboardPayload);
-          setError(null);
-        } catch {
-          setError(err instanceof Error ? err.message : 'Unable to load Kova data.');
-        }
-      } else {
-        setError(err instanceof Error ? err.message : 'Unable to load Kova data.');
-      }
+      setError(err instanceof Error ? err.message : 'Unable to load Kova data.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [authToken, apiJson]);
 
   useEffect(() => {
+    if (!authToken) return;
+    setLoading(true);
     void loadDashboard();
-  }, [loadDashboard]);
+  }, [authToken, loadDashboard]);
+
+  // Background reminder poll every 60 seconds while signed in
+  useEffect(() => {
+    if (!authToken) return;
+    const interval = window.setInterval(() => {
+      if (data?.settings.background_reminders_enabled) {
+        void loadDashboard();
+      }
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, [authToken, data?.settings.background_reminders_enabled, loadDashboard]);
+
+  const handleAuthenticated = (token: string, user: UserProfile) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    setHasAdmin(true);
+    setError(null);
+  };
+
+  const handleSignOut = () => {
+    setUsersModalOpen(false);
+    setAuthToken(null);
+    setCurrentUser(null);
+    setData(null);
+    void clearServiceWorkerReminders();
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-sm text-slate-500">Loading Kova...</div>
+      </div>
+    );
+  }
+
+  if (!authToken || !currentUser) {
+    return (
+      <AuthView
+        hasAdmin={hasAdmin}
+        envAdminConfigured={envAdminConfigured}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
   const urgentReminderCount = (data?.subscriptions || []).filter((s) => {
     if (s.status !== 'active') return false;
     const {urgency} = getSubscriptionUrgency(s);
     return urgency === 'overdue' || urgency === 'due_soon';
   }).length;
+
+  // Background reminders handlers
+  const handleToggleBackgroundReminders = async (enabled: boolean) => {
+    await apiJson('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({background_reminders_enabled: enabled}),
+    });
+    await loadDashboard();
+  };
+
+  const handleRunBackgroundCheck = async () => {
+    await apiJson('/api/reminders/run', {method: 'POST', body: JSON.stringify({})});
+    await triggerServiceWorkerReminderCheck();
+    await loadDashboard();
+  };
+
+  const handleDismissReminder = async (reminderId: number) => {
+    await apiJson(`/api/reminders/${reminderId}/dismiss`, {method: 'POST', body: JSON.stringify({})});
+    await loadDashboard();
+  };
 
   // Subscriptions handlers
   const handleCreateSubscription = async (payload: Omit<Subscription, 'id' | 'created_at'>) => {
@@ -295,11 +399,11 @@ export default function App() {
   const sectionMeta: Record<NavTab, {title: string; subtitle: string}> = {
     overview: {
       title: 'Overview',
-      subtitle: 'IDR subscriptions, upcoming reminders, wishlist budgets, and ledger activity',
+      subtitle: 'IDR subscriptions, background reminders, wishlist budgets, and ledger activity',
     },
     subscriptions: {
       title: 'Subscriptions & Reminders',
-      subtitle: 'Recurring bills, reminder windows, and renewal payment logging',
+      subtitle: 'Recurring bills, background reminder scheduling, and renewal payment logging',
     },
     wishlist: {
       title: 'Wishlist & Budget Allocation',
@@ -375,7 +479,23 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-100 space-y-3">
+        <div className="p-4 border-t border-slate-100 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setUsersModalOpen(true)}
+            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100 transition-colors flex items-center justify-between gap-2 text-left"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 truncate">
+                {currentUser.display_name}
+              </p>
+              <p className="text-[11px] font-mono text-slate-500 truncate">
+                @{currentUser.username} · {currentUser.role === 'admin' ? 'Admin' : 'User'}
+              </p>
+            </div>
+            <Users className="w-4 h-4 text-slate-500 shrink-0" />
+          </button>
+
           <PWAInstallButton />
           <p className="text-xs text-slate-400 text-center">IDR Ledger · Local SQLite</p>
         </div>
@@ -384,7 +504,7 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Top Bar Contract */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
+        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-8">
           <div className="flex items-center gap-2.5 min-w-0">
             <img src="/icon.svg" alt="Kova" className="w-7 h-7 rounded-lg lg:hidden shrink-0" />
             <h1 className="font-display text-base lg:text-lg font-semibold text-slate-900 truncate">
@@ -392,7 +512,16 @@ export default function App() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setUsersModalOpen(true)}
+              aria-label="Manage users and account"
+              className="lg:hidden min-h-[40px] min-w-[40px] px-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+            >
+              <Users className="w-4 h-4" />
+              <span className="hidden sm:inline font-mono">@{currentUser.username}</span>
+            </button>
             <div className="lg:hidden">
               <PWAInstallButton compact />
             </div>
@@ -470,6 +599,11 @@ export default function App() {
               {activeTab === 'subscriptions' && (
                 <SubscriptionsSection
                   subscriptions={data.subscriptions}
+                  reminders={data.reminders}
+                  backgroundRemindersEnabled={data.settings.background_reminders_enabled}
+                  onToggleBackgroundReminders={handleToggleBackgroundReminders}
+                  onRunBackgroundCheck={handleRunBackgroundCheck}
+                  onDismissReminder={handleDismissReminder}
                   onCreate={handleCreateSubscription}
                   onUpdate={handleUpdateSubscription}
                   onMarkPaid={handleMarkSubscriptionPaid}
@@ -552,6 +686,14 @@ export default function App() {
           );
         })}
       </nav>
+
+      <UsersModal
+        open={usersModalOpen}
+        onClose={() => setUsersModalOpen(false)}
+        currentUser={currentUser}
+        authToken={authToken}
+        onSignOut={handleSignOut}
+      />
 
       <OfflineIndicator />
     </div>

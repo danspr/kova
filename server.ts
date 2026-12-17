@@ -1,16 +1,162 @@
 import 'dotenv/config';
-import express from 'express';
+import crypto from 'crypto';
+import express, {type NextFunction, type Request, type Response} from 'express';
 import fs from 'fs';
 import path from 'path';
 import {createServer as createViteServer} from 'vite';
-import {db, recalculatePurchaseStatus, seedInitialData} from './server/db.ts';
+import {
+  assignOrphanDataToUser,
+  db,
+  recalculatePurchaseStatus,
+  runSubscriptionReminderCheck,
+  seedInitialData,
+  seedStarterAccountsForUser,
+} from './server/db.ts';
 
 seedInitialData();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 app.use(express.json({limit: '1mb'}));
+
+// Background scheduler: scans all users' active subscriptions every 60 seconds
+runSubscriptionReminderCheck();
+const reminderTimer = setInterval(() => {
+  try {
+    runSubscriptionReminderCheck();
+  } catch (err) {
+    console.error('Background reminder check error:', err);
+  }
+}, 60_000);
+reminderTimer.unref();
+
+interface AuthedRequest extends Request {
+  userId?: number;
+  username?: string;
+  userRole?: 'admin' | 'user';
+}
+
+function getConfiguredAdminUsername(): string {
+  const raw = normalizeUsername(process.env.ADMIN_USERNAME || 'admin');
+  return isValidUsername(raw) ? raw : 'admin';
+}
+
+function getConfiguredAdminPassword(): string {
+  return (process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE || '').trim();
+}
+
+function verifySecretEqual(input: string, secret: string): boolean {
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(secret).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function createAuthToken(userId: number, username: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      uid: userId,
+      uname: username,
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAuthToken(token: string): {uid: number; uname: string; role: 'admin' | 'user'} | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid?: unknown;
+      uname?: unknown;
+      exp?: unknown;
+    };
+    if (
+      typeof parsed.uid !== 'number' ||
+      typeof parsed.uname !== 'string' ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+    const user = db
+      .prepare('SELECT id, username, role FROM users WHERE id = ?')
+      .get(parsed.uid) as {id: number; username: string; role: string} | undefined;
+    if (!user) return null;
+    return {
+      uid: user.id,
+      uname: user.username,
+      role: user.role === 'admin' ? 'admin' : 'user',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({error: 'Authentication required.'});
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  const verified = verifyAuthToken(token);
+  if (!verified) {
+    res.status(401).json({error: 'Invalid or expired session.'});
+    return;
+  }
+  req.userId = verified.uid;
+  req.username = verified.uname;
+  req.userRole = verified.role;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (req.userRole !== 'admin') {
+    res.status(403).json({error: 'Only the local admin account can manage users.'});
+    return;
+  }
+  next();
+}
+
+function normalizeUsername(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().toLowerCase();
+}
+
+function isValidUsername(username: string): boolean {
+  return /^[a-z0-9._-]{3,32}$/.test(username);
+}
 
 function isValidDateString(val: unknown): val is string {
   return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
@@ -69,64 +215,467 @@ function todayDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getUserSetting(userId: number, keySuffix: string, fallback: string): string {
+  const row = db
+    .prepare('SELECT value FROM settings WHERE key = ?')
+    .get(`user_${userId}_${keySuffix}`) as {value: string} | undefined;
+  return row ? row.value : fallback;
+}
+
+function setUserSetting(userId: number, keySuffix: string, value: string): void {
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(
+    `user_${userId}_${keySuffix}`,
+    value
+  );
+}
+
+function getUserReminders(userId: number) {
+  return db
+    .prepare(
+      `SELECT
+         r.id,
+         r.subscription_id,
+         s.name AS subscription_name,
+         s.provider,
+         s.cost_idr,
+         s.next_due_date,
+         r.reminder_date,
+         r.urgency,
+         r.message,
+         r.is_dismissed,
+         r.created_at
+       FROM subscription_reminders r
+       INNER JOIN subscriptions s ON s.id = r.subscription_id
+       WHERE r.user_id = ? AND r.is_dismissed = 0 AND s.status = 'active'
+       ORDER BY r.reminder_date DESC, s.next_due_date ASC, r.id DESC`
+    )
+    .all(userId);
+}
+
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({status: 'ok'});
 });
 
+function ensureConfiguredAdminUser() {
+  const envUsername = getConfiguredAdminUsername();
+  const envPassword = getConfiguredAdminPassword();
+  if (!envPassword) return null;
+
+  const ensureTx = db.transaction(() => {
+    let adminUser = db
+      .prepare('SELECT id, username, display_name, role, created_at FROM users WHERE username = ?')
+      .get(envUsername) as
+      | {id: number; username: string; display_name: string; role: 'admin' | 'user'; created_at: string}
+      | undefined;
+
+    if (!adminUser) {
+      const userCountBefore = (db.prepare('SELECT COUNT(*) as cnt FROM users').get() as {cnt: number}).cnt;
+      const info = db
+        .prepare("INSERT INTO users (username, display_name, password_hash, role) VALUES (?, 'Local Admin', ?, 'admin')")
+        .run(envUsername, hashPassword(envPassword));
+      const newId = Number(info.lastInsertRowid);
+      if (userCountBefore === 0) {
+        assignOrphanDataToUser(newId);
+      } else {
+        seedStarterAccountsForUser(newId);
+      }
+      adminUser = db
+        .prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?')
+        .get(newId) as {
+        id: number;
+        username: string;
+        display_name: string;
+        role: 'admin' | 'user';
+        created_at: string;
+      };
+    } else if (adminUser.role !== 'admin') {
+      db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(adminUser.id);
+      adminUser = {...adminUser, role: 'admin'};
+    }
+    return adminUser;
+  });
+
+  const adminUser = ensureTx();
+  runSubscriptionReminderCheck(adminUser.id);
+  return adminUser;
+}
+
+ensureConfiguredAdminUser();
+
+// Auth endpoints
+app.get('/api/auth/status', (_req, res) => {
+  const adminRow = db.prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'").get() as {cnt: number};
+  const userRow = db.prepare('SELECT COUNT(*) as cnt FROM users').get() as {cnt: number};
+  const envAdminConfigured = getConfiguredAdminPassword().length > 0;
+  res.json({
+    hasAdmin: adminRow.cnt > 0 || envAdminConfigured,
+    envAdminConfigured,
+    hasUsers: userRow.cnt > 0,
+  });
+});
+
+// One-time bootstrap route to set up the initial local admin account when ADMIN_PASSWORD is unset
+app.post('/api/auth/admin-setup', (req, res) => {
+  if (getConfiguredAdminPassword().length > 0) {
+    res.status(403).json({
+      error: 'Default local admin is configured via environment variables. Please sign in.',
+    });
+    return;
+  }
+
+  const username = normalizeUsername(req.body?.username || getConfiguredAdminUsername());
+  const displayName = sanitizeText(req.body?.display_name, 80) || 'Local Admin';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!isValidUsername(username)) {
+    res.status(400).json({
+      error: 'Admin username must be 3-32 characters (letters, numbers, dot, underscore, or hyphen).',
+    });
+    return;
+  }
+  if (password.length < 6 || password.length > 128) {
+    res.status(400).json({error: 'Password must be between 6 and 128 characters.'});
+    return;
+  }
+
+  const passwordHash = hashPassword(password);
+
+  const bootstrapTx = db.transaction(() => {
+    const adminCount = (
+      db.prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'").get() as {cnt: number}
+    ).cnt;
+    if (adminCount > 0) {
+      return {status: 403 as const, error: 'Local admin account is already configured. Please sign in.'};
+    }
+
+    const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+    if (existing) {
+      return {status: 409 as const, error: 'Username is already in use.'};
+    }
+
+    const userCountBefore = (db.prepare('SELECT COUNT(*) as cnt FROM users').get() as {cnt: number}).cnt;
+    const info = db
+      .prepare("INSERT INTO users (username, display_name, password_hash, role) VALUES (?, ?, ?, 'admin')")
+      .run(username, displayName, passwordHash);
+
+    const newAdminId = Number(info.lastInsertRowid);
+    if (userCountBefore === 0) {
+      assignOrphanDataToUser(newAdminId);
+    } else {
+      seedStarterAccountsForUser(newAdminId);
+    }
+
+    const user = db
+      .prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?')
+      .get(newAdminId) as {
+      id: number;
+      username: string;
+      display_name: string;
+      role: 'admin' | 'user';
+      created_at: string;
+    };
+
+    return {status: 201 as const, user};
+  });
+
+  const outcome = bootstrapTx();
+  if ('error' in outcome) {
+    res.status(outcome.status).json({error: outcome.error});
+    return;
+  }
+
+  runSubscriptionReminderCheck(outcome.user.id);
+  const token = createAuthToken(outcome.user.id, outcome.user.username);
+  res.status(201).json({token, user: outcome.user});
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!username || !password) {
+    res.status(400).json({error: 'Username and password are required.'});
+    return;
+  }
+
+  // Configured ADMIN_USERNAME + ADMIN_PASSWORD always overrides stored hash for the default local admin
+  const envUsername = getConfiguredAdminUsername();
+  const envPassword = getConfiguredAdminPassword();
+  if (envPassword.length > 0 && username === envUsername) {
+    if (!verifySecretEqual(password, envPassword)) {
+      res.status(401).json({error: 'Invalid username or password.'});
+      return;
+    }
+
+    const adminUser = ensureConfiguredAdminUser();
+    if (!adminUser) {
+      res.status(500).json({error: 'Unable to initialize default local admin.'});
+      return;
+    }
+    const token = createAuthToken(adminUser.id, adminUser.username);
+    res.json({token, user: adminUser});
+    return;
+  }
+
+  const userRow = db
+    .prepare('SELECT id, username, display_name, password_hash, role, created_at FROM users WHERE username = ?')
+    .get(username) as
+    | {
+        id: number;
+        username: string;
+        display_name: string;
+        password_hash: string;
+        role: 'admin' | 'user';
+        created_at: string;
+      }
+    | undefined;
+
+  if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+    res.status(401).json({
+      error: 'Invalid username or password. Ask your local admin to register your account.',
+    });
+    return;
+  }
+
+  runSubscriptionReminderCheck(userRow.id);
+
+  const token = createAuthToken(userRow.id, userRow.username);
+  res.json({
+    token,
+    user: {
+      id: userRow.id,
+      username: userRow.username,
+      display_name: userRow.display_name,
+      role: userRow.role === 'admin' ? 'admin' : 'user',
+      created_at: userRow.created_at,
+    },
+  });
+});
+
+app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  const user = db
+    .prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?')
+    .get(req.userId);
+  if (!user) {
+    res.status(401).json({error: 'User not found.'});
+    return;
+  }
+  res.json({user});
+});
+
+// Local Admin User Management (restricted to admin role)
+app.get('/api/users', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
+  const users = db
+    .prepare(
+      "SELECT id, username, display_name, role, created_at FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, id ASC"
+    )
+    .all();
+  res.json(users);
+});
+
+app.post('/api/users', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const displayName = sanitizeText(req.body?.display_name, 80) || username;
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const requestedRole = req.body?.role === 'admin' ? 'admin' : 'user';
+
+  if (!isValidUsername(username)) {
+    res.status(400).json({
+      error: 'Username must be 3-32 characters (letters, numbers, dot, underscore, or hyphen).',
+    });
+    return;
+  }
+  if (password.length < 6 || password.length > 128) {
+    res.status(400).json({error: 'Password must be between 6 and 128 characters.'});
+    return;
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+  if (existing) {
+    res.status(409).json({error: 'Username already exists.'});
+    return;
+  }
+
+  const passwordHash = hashPassword(password);
+  const info = db
+    .prepare('INSERT INTO users (username, display_name, password_hash, role) VALUES (?, ?, ?, ?)')
+    .run(username, displayName, passwordHash, requestedRole);
+
+  const newUserId = Number(info.lastInsertRowid);
+  seedStarterAccountsForUser(newUserId);
+
+  const created = db
+    .prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?')
+    .get(newUserId);
+  res.status(201).json(created);
+});
+
+app.put('/api/users/:id/password', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const targetId = toSafePositiveInt(req.params.id);
+  if (targetId === null) {
+    res.status(400).json({error: 'Invalid user id.'});
+    return;
+  }
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (password.length < 6 || password.length > 128) {
+    res.status(400).json({error: 'Password must be between 6 and 128 characters.'});
+    return;
+  }
+  const existing = db.prepare('SELECT id, username FROM users WHERE id = ?').get(targetId) as
+    | {id: number; username: string}
+    | undefined;
+  if (!existing) {
+    res.status(404).json({error: 'User not found.'});
+    return;
+  }
+  if (existing.username === getConfiguredAdminUsername() && getConfiguredAdminPassword().length > 0) {
+    res.status(400).json({
+      error: 'The default local admin password is controlled by ADMIN_PASSWORD in environment secrets.',
+    });
+    return;
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), targetId);
+  res.json({updated: true, id: targetId});
+});
+
+app.delete('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const targetId = toSafePositiveInt(req.params.id);
+  if (targetId === null) {
+    res.status(400).json({error: 'Invalid user id.'});
+    return;
+  }
+  if (targetId === req.userId) {
+    res.status(400).json({error: 'You cannot delete the currently signed-in admin account.'});
+    return;
+  }
+  const existing = db.prepare('SELECT id, username FROM users WHERE id = ?').get(targetId) as
+    | {id: number; username: string}
+    | undefined;
+  if (!existing) {
+    res.status(404).json({error: 'User not found.'});
+    return;
+  }
+  if (existing.username === getConfiguredAdminUsername() && getConfiguredAdminPassword().length > 0) {
+    res.status(400).json({error: 'Cannot delete the env-configured default local admin account.'});
+    return;
+  }
+  db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+  res.json({deleted: true, id: targetId});
+});
+
 // Aggregate dashboard fetch
-app.get('/api/dashboard', (_req, res) => {
+app.get('/api/dashboard', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
+  runSubscriptionReminderCheck(userId);
+
+  const user = db
+    .prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?')
+    .get(userId);
   const subscriptions = db
-    .prepare('SELECT * FROM subscriptions ORDER BY next_due_date ASC, id DESC')
-    .all();
+    .prepare('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY next_due_date ASC, id DESC')
+    .all(userId);
+  const reminders = getUserReminders(userId);
   const wishlist = db
-    .prepare('SELECT * FROM wishlist_items ORDER BY CASE status WHEN \'ready\' THEN 0 WHEN \'saving\' THEN 1 ELSE 2 END, id DESC')
-    .all();
+    .prepare(
+      "SELECT * FROM wishlist_items WHERE user_id = ? ORDER BY CASE status WHEN 'ready' THEN 0 WHEN 'saving' THEN 1 ELSE 2 END, id DESC"
+    )
+    .all(userId);
   const allocations = db
-    .prepare('SELECT * FROM wishlist_allocations ORDER BY allocated_at DESC, id DESC LIMIT 100')
-    .all();
+    .prepare('SELECT * FROM wishlist_allocations WHERE user_id = ? ORDER BY allocated_at DESC, id DESC LIMIT 100')
+    .all(userId);
   const fundingAccounts = db
-    .prepare('SELECT * FROM funding_accounts ORDER BY name ASC, id ASC')
-    .all();
+    .prepare('SELECT * FROM funding_accounts WHERE user_id = ? ORDER BY name ASC, id ASC')
+    .all(userId);
   const purchases = db
-    .prepare("SELECT * FROM product_purchases ORDER BY CASE status WHEN 'paying' THEN 0 ELSE 1 END, purchase_date DESC, id DESC")
-    .all();
+    .prepare(
+      "SELECT * FROM product_purchases WHERE user_id = ? ORDER BY CASE status WHEN 'paying' THEN 0 ELSE 1 END, purchase_date DESC, id DESC"
+    )
+    .all(userId);
   const payments = db
-    .prepare('SELECT * FROM payment_records ORDER BY payment_date DESC, id DESC')
-    .all();
-  const budgetRow = db
-    .prepare('SELECT value FROM settings WHERE key = ?')
-    .get('monthly_wishlist_budget_idr') as {value: string} | undefined;
+    .prepare('SELECT * FROM payment_records WHERE user_id = ? ORDER BY payment_date DESC, id DESC')
+    .all(userId);
+
+  const budgetVal = Number(getUserSetting(userId, 'monthly_wishlist_budget_idr', '25000000')) || 25000000;
+  const bgRemindersEnabled =
+    getUserSetting(userId, 'background_reminders_enabled', 'true') !== 'false';
 
   res.json({
+    user,
     subscriptions,
+    reminders,
     wishlist,
     allocations,
     fundingAccounts,
     purchases,
     payments,
     settings: {
-      monthly_wishlist_budget_idr: budgetRow ? Number(budgetRow.value) || 25000000 : 25000000,
+      monthly_wishlist_budget_idr: budgetVal,
+      background_reminders_enabled: bgRemindersEnabled,
     },
   });
 });
 
-// Settings
-app.put('/api/settings', (req, res) => {
-  const budget = toSafePositiveInt(req.body?.monthly_wishlist_budget_idr, false);
-  if (budget === null) {
-    res.status(400).json({error: 'Invalid monthly_wishlist_budget_idr'});
+// Background Reminder Endpoints
+app.get('/api/reminders', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
+  runSubscriptionReminderCheck(userId);
+  res.json({reminders: getUserReminders(userId)});
+});
+
+app.post('/api/reminders/run', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
+  const created = runSubscriptionReminderCheck(userId);
+  res.json({created, reminders: getUserReminders(userId)});
+});
+
+app.post('/api/reminders/:id/dismiss', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
+  const id = toSafePositiveInt(req.params.id);
+  if (id === null) {
+    res.status(400).json({error: 'Invalid reminder id.'});
     return;
   }
-  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(
-    'monthly_wishlist_budget_idr',
-    String(budget)
-  );
-  res.json({monthly_wishlist_budget_idr: budget});
+  const result = db
+    .prepare('UPDATE subscription_reminders SET is_dismissed = 1 WHERE id = ? AND user_id = ?')
+    .run(id, userId);
+  if (result.changes === 0) {
+    res.status(404).json({error: 'Reminder not found.'});
+    return;
+  }
+  res.json({dismissed: true, id});
+});
+
+// Settings
+app.put('/api/settings', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
+  if (req.body?.monthly_wishlist_budget_idr !== undefined) {
+    const budget = toSafePositiveInt(req.body.monthly_wishlist_budget_idr, false);
+    if (budget === null) {
+      res.status(400).json({error: 'Invalid monthly_wishlist_budget_idr'});
+      return;
+    }
+    setUserSetting(userId, 'monthly_wishlist_budget_idr', String(budget));
+  }
+  if (req.body?.background_reminders_enabled !== undefined) {
+    setUserSetting(
+      userId,
+      'background_reminders_enabled',
+      req.body.background_reminders_enabled ? 'true' : 'false'
+    );
+  }
+
+  res.json({
+    monthly_wishlist_budget_idr:
+      Number(getUserSetting(userId, 'monthly_wishlist_budget_idr', '25000000')) || 25000000,
+    background_reminders_enabled:
+      getUserSetting(userId, 'background_reminders_enabled', 'true') !== 'false',
+  });
 });
 
 // Subscriptions CRUD
-app.post('/api/subscriptions', (req, res) => {
+app.post('/api/subscriptions', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const name = sanitizeText(req.body?.name, 120);
   const provider = sanitizeText(req.body?.provider, 80) || name;
   const category = sanitizeText(req.body?.category, 60) || 'General';
@@ -156,22 +705,39 @@ app.post('/api/subscriptions', (req, res) => {
   const info = db
     .prepare(
       `INSERT INTO subscriptions
-        (name, provider, category, cost_idr, billing_cycle, next_due_date, reminder_days_before, status, auto_pay, payment_method, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (user_id, name, provider, category, cost_idr, billing_cycle, next_due_date, reminder_days_before, status, auto_pay, payment_method, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(name, provider, category, costIdr, billingCycle, nextDueDate, safeReminder, status, autoPay, paymentMethod, notes);
+    .run(
+      userId,
+      name,
+      provider,
+      category,
+      costIdr,
+      billingCycle,
+      nextDueDate,
+      safeReminder,
+      status,
+      autoPay,
+      paymentMethod,
+      notes
+    );
 
+  runSubscriptionReminderCheck(userId);
   const created = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(info.lastInsertRowid);
   res.status(201).json(created);
 });
 
-app.put('/api/subscriptions/:id', (req, res) => {
+app.put('/api/subscriptions/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid subscription id.'});
     return;
   }
-  const existing = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const existing = db
+    .prepare('SELECT * FROM subscriptions WHERE id = ? AND user_id = ?')
+    .get(id, userId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({error: 'Subscription not found.'});
     return;
@@ -210,20 +776,38 @@ app.put('/api/subscriptions/:id', (req, res) => {
      SET name = ?, provider = ?, category = ?, cost_idr = ?, billing_cycle = ?,
          next_due_date = ?, reminder_days_before = ?, status = ?, auto_pay = ?,
          payment_method = ?, notes = ?
-     WHERE id = ?`
-  ).run(name, provider, category, costIdr, billingCycle, nextDueDate, safeReminder, status, autoPay, paymentMethod, notes, id);
+     WHERE id = ? AND user_id = ?`
+  ).run(
+    name,
+    provider,
+    category,
+    costIdr,
+    billingCycle,
+    nextDueDate,
+    safeReminder,
+    status,
+    autoPay,
+    paymentMethod,
+    notes,
+    id,
+    userId
+  );
 
+  runSubscriptionReminderCheck(userId);
   const updated = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id);
   res.json(updated);
 });
 
-app.post('/api/subscriptions/:id/mark-paid', (req, res) => {
+app.post('/api/subscriptions/:id/mark-paid', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid subscription id.'});
     return;
   }
-  const sub = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as
+  const sub = db
+    .prepare('SELECT * FROM subscriptions WHERE id = ? AND user_id = ?')
+    .get(id, userId) as
     | {
         id: number;
         name: string;
@@ -248,10 +832,11 @@ app.post('/api/subscriptions/:id/mark-paid', (req, res) => {
     const payInfo = db
       .prepare(
         `INSERT INTO payment_records
-          (product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, subscription_id, notes)
-         VALUES (?, 'Subscription', ?, ?, ?, ?, ?, 'subscription', 'paid', ?, ?)`
+          (user_id, product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, subscription_id, notes)
+         VALUES (?, ?, 'Subscription', ?, ?, ?, ?, ?, 'subscription', 'paid', ?, ?)`
       )
       .run(
+        userId,
         sub.name,
         Math.max(1, sub.cost_idr),
         paymentDate,
@@ -262,7 +847,16 @@ app.post('/api/subscriptions/:id/mark-paid', (req, res) => {
         `Subscription renewal (${sub.billing_cycle})`
       );
 
-    db.prepare('UPDATE subscriptions SET next_due_date = ?, status = \'active\' WHERE id = ?').run(nextDue, sub.id);
+    db.prepare("UPDATE subscriptions SET next_due_date = ?, status = 'active' WHERE id = ? AND user_id = ?").run(
+      nextDue,
+      sub.id,
+      userId
+    );
+    db.prepare('UPDATE subscription_reminders SET is_dismissed = 1 WHERE subscription_id = ? AND user_id = ?').run(
+      sub.id,
+      userId
+    );
+
     return {
       subscription: db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(sub.id),
       payment: db.prepare('SELECT * FROM payment_records WHERE id = ?').get(payInfo.lastInsertRowid),
@@ -272,13 +866,14 @@ app.post('/api/subscriptions/:id/mark-paid', (req, res) => {
   res.json(tx());
 });
 
-app.delete('/api/subscriptions/:id', (req, res) => {
+app.delete('/api/subscriptions/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid subscription id.'});
     return;
   }
-  const result = db.prepare('DELETE FROM subscriptions WHERE id = ?').run(id);
+  const result = db.prepare('DELETE FROM subscriptions WHERE id = ? AND user_id = ?').run(id, userId);
   if (result.changes === 0) {
     res.status(404).json({error: 'Subscription not found.'});
     return;
@@ -287,7 +882,8 @@ app.delete('/api/subscriptions/:id', (req, res) => {
 });
 
 // Wishlist CRUD & Budget Allocation
-app.post('/api/wishlist', (req, res) => {
+app.post('/api/wishlist', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const name = sanitizeText(req.body?.name, 140);
   const category = sanitizeText(req.body?.category, 60) || 'Tech & Gear';
   const targetPrice = toSafePositiveInt(req.body?.target_price_idr, false);
@@ -313,16 +909,28 @@ app.post('/api/wishlist', (req, res) => {
     const info = db
       .prepare(
         `INSERT INTO wishlist_items
-          (name, category, target_price_idr, allocated_budget_idr, priority, target_date, merchant, product_url, status, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (user_id, name, category, target_price_idr, allocated_budget_idr, priority, target_date, merchant, product_url, status, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(name, category, targetPrice, allocatedBudget, priority, targetDate, merchant, productUrl, initialStatus, notes);
+      .run(
+        userId,
+        name,
+        category,
+        targetPrice,
+        allocatedBudget,
+        priority,
+        targetDate,
+        merchant,
+        productUrl,
+        initialStatus,
+        notes
+      );
 
     if (allocatedBudget > 0) {
       db.prepare(
-        `INSERT INTO wishlist_allocations (wishlist_item_id, amount_idr, note, allocated_at)
-         VALUES (?, ?, ?, ?)`
-      ).run(info.lastInsertRowid, allocatedBudget, 'Initial budget allocation', todayDateString());
+        `INSERT INTO wishlist_allocations (user_id, wishlist_item_id, amount_idr, note, allocated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(userId, info.lastInsertRowid, allocatedBudget, 'Initial budget allocation', todayDateString());
     }
     return db.prepare('SELECT * FROM wishlist_items WHERE id = ?').get(info.lastInsertRowid);
   });
@@ -330,13 +938,16 @@ app.post('/api/wishlist', (req, res) => {
   res.status(201).json(tx());
 });
 
-app.put('/api/wishlist/:id', (req, res) => {
+app.put('/api/wishlist/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid wishlist item id.'});
     return;
   }
-  const existing = db.prepare('SELECT * FROM wishlist_items WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const existing = db
+    .prepare('SELECT * FROM wishlist_items WHERE id = ? AND user_id = ?')
+    .get(id, userId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({error: 'Wishlist item not found.'});
     return;
@@ -381,13 +992,14 @@ app.put('/api/wishlist/:id', (req, res) => {
     `UPDATE wishlist_items
      SET name = ?, category = ?, target_price_idr = ?, priority = ?, target_date = ?,
          merchant = ?, product_url = ?, status = ?, notes = ?
-     WHERE id = ?`
-  ).run(name, category, targetPrice, priority, targetDate, merchant, productUrl, nextStatus, notes, id);
+     WHERE id = ? AND user_id = ?`
+  ).run(name, category, targetPrice, priority, targetDate, merchant, productUrl, nextStatus, notes, id, userId);
 
   res.json(db.prepare('SELECT * FROM wishlist_items WHERE id = ?').get(id));
 });
 
-app.post('/api/wishlist/:id/allocate', (req, res) => {
+app.post('/api/wishlist/:id/allocate', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid wishlist item id.'});
@@ -401,7 +1013,9 @@ app.post('/api/wishlist/:id/allocate', (req, res) => {
   const amount = Math.round(amountRaw);
   const note = sanitizeText(req.body?.note, 180) || (amount > 0 ? 'Budget allocation' : 'Budget adjustment');
 
-  const item = db.prepare('SELECT * FROM wishlist_items WHERE id = ?').get(id) as
+  const item = db
+    .prepare('SELECT * FROM wishlist_items WHERE id = ? AND user_id = ?')
+    .get(id, userId) as
     | {id: number; target_price_idr: number; allocated_budget_idr: number; status: string}
     | undefined;
   if (!item) {
@@ -414,17 +1028,18 @@ app.post('/api/wishlist/:id/allocate', (req, res) => {
     item.status === 'purchased' ? 'purchased' : nextAllocated >= item.target_price_idr ? 'ready' : 'saving';
 
   const tx = db.transaction(() => {
-    db.prepare('UPDATE wishlist_items SET allocated_budget_idr = ?, status = ? WHERE id = ?').run(
+    db.prepare('UPDATE wishlist_items SET allocated_budget_idr = ?, status = ? WHERE id = ? AND user_id = ?').run(
       nextAllocated,
       nextStatus,
-      id
+      id,
+      userId
     );
     const allocInfo = db
       .prepare(
-        `INSERT INTO wishlist_allocations (wishlist_item_id, amount_idr, note, allocated_at)
-         VALUES (?, ?, ?, ?)`
+        `INSERT INTO wishlist_allocations (user_id, wishlist_item_id, amount_idr, note, allocated_at)
+         VALUES (?, ?, ?, ?, ?)`
       )
-      .run(id, amount, note, todayDateString());
+      .run(userId, id, amount, note, todayDateString());
 
     return {
       item: db.prepare('SELECT * FROM wishlist_items WHERE id = ?').get(id),
@@ -435,13 +1050,16 @@ app.post('/api/wishlist/:id/allocate', (req, res) => {
   res.json(tx());
 });
 
-app.post('/api/wishlist/:id/purchase', (req, res) => {
+app.post('/api/wishlist/:id/purchase', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid wishlist item id.'});
     return;
   }
-  const item = db.prepare('SELECT * FROM wishlist_items WHERE id = ?').get(id) as
+  const item = db
+    .prepare('SELECT * FROM wishlist_items WHERE id = ? AND user_id = ?')
+    .get(id, userId) as
     | {id: number; name: string; category: string; target_price_idr: number; merchant: string}
     | undefined;
   if (!item) {
@@ -461,24 +1079,25 @@ app.post('/api/wishlist/:id/purchase', (req, res) => {
       : null;
   let borrowedFromName = sanitizeText(req.body?.borrowed_from_name, 100);
   if (fundingAccountId && !borrowedFromName) {
-    const acct = db.prepare('SELECT name FROM funding_accounts WHERE id = ?').get(fundingAccountId) as
-      | {name: string}
-      | undefined;
+    const acct = db
+      .prepare('SELECT name FROM funding_accounts WHERE id = ? AND user_id = ?')
+      .get(fundingAccountId, userId) as {name: string} | undefined;
     if (acct) borrowedFromName = acct.name;
   }
 
   const tx = db.transaction(() => {
-    db.prepare("UPDATE wishlist_items SET status = 'purchased' WHERE id = ?").run(id);
+    db.prepare("UPDATE wishlist_items SET status = 'purchased' WHERE id = ? AND user_id = ?").run(id, userId);
 
     let purchaseId: number | null = null;
     if (borrowedFromName) {
       const purchaseInfo = db
         .prepare(
           `INSERT INTO product_purchases
-            (product_name, category, merchant, total_price_idr, funding_account_id, borrowed_from_name, purchase_date, wishlist_item_id, status, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paying', ?)`
+            (user_id, product_name, category, merchant, total_price_idr, funding_account_id, borrowed_from_name, purchase_date, wishlist_item_id, status, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'paying', ?)`
         )
         .run(
+          userId,
           item.name,
           item.category,
           item.merchant,
@@ -497,10 +1116,11 @@ app.post('/api/wishlist/:id/purchase', (req, res) => {
       const payInfo = db
         .prepare(
           `INSERT INTO payment_records
-            (product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`
+            (user_id, product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`
         )
         .run(
+          userId,
           item.name,
           item.category,
           initialPaid,
@@ -530,13 +1150,14 @@ app.post('/api/wishlist/:id/purchase', (req, res) => {
   res.json(tx());
 });
 
-app.delete('/api/wishlist/:id', (req, res) => {
+app.delete('/api/wishlist/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid wishlist item id.'});
     return;
   }
-  const result = db.prepare('DELETE FROM wishlist_items WHERE id = ?').run(id);
+  const result = db.prepare('DELETE FROM wishlist_items WHERE id = ? AND user_id = ?').run(id, userId);
   if (result.changes === 0) {
     res.status(404).json({error: 'Wishlist item not found.'});
     return;
@@ -545,7 +1166,8 @@ app.delete('/api/wishlist/:id', (req, res) => {
 });
 
 // Funding Accounts CRUD
-app.post('/api/funding-accounts', (req, res) => {
+app.post('/api/funding-accounts', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const name = sanitizeText(req.body?.name, 100);
   const accountType = req.body?.account_type ?? 'savings';
   const notes = sanitizeText(req.body?.notes, 200);
@@ -559,25 +1181,28 @@ app.post('/api/funding-accounts', (req, res) => {
     return;
   }
 
-  const existing = db.prepare('SELECT * FROM funding_accounts WHERE LOWER(name) = LOWER(?)').get(name);
+  const existing = db
+    .prepare('SELECT * FROM funding_accounts WHERE user_id = ? AND LOWER(name) = LOWER(?)')
+    .get(userId, name);
   if (existing) {
     res.status(409).json({error: 'A funding account with that name already exists.'});
     return;
   }
 
   const info = db
-    .prepare('INSERT INTO funding_accounts (name, account_type, notes) VALUES (?, ?, ?)')
-    .run(name, accountType, notes);
+    .prepare('INSERT INTO funding_accounts (user_id, name, account_type, notes) VALUES (?, ?, ?, ?)')
+    .run(userId, name, accountType, notes);
   res.status(201).json(db.prepare('SELECT * FROM funding_accounts WHERE id = ?').get(info.lastInsertRowid));
 });
 
-app.delete('/api/funding-accounts/:id', (req, res) => {
+app.delete('/api/funding-accounts/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid account id.'});
     return;
   }
-  const result = db.prepare('DELETE FROM funding_accounts WHERE id = ?').run(id);
+  const result = db.prepare('DELETE FROM funding_accounts WHERE id = ? AND user_id = ?').run(id, userId);
   if (result.changes === 0) {
     res.status(404).json({error: 'Funding account not found.'});
     return;
@@ -586,7 +1211,8 @@ app.delete('/api/funding-accounts/:id', (req, res) => {
 });
 
 // Product Purchases (Borrowed Source + Multi-Payment Payoff Tracking)
-app.post('/api/purchases', (req, res) => {
+app.post('/api/purchases', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const productName = sanitizeText(req.body?.product_name, 140);
   const category = sanitizeText(req.body?.category, 60) || 'Tech & Gear';
   const merchant = sanitizeText(req.body?.merchant, 100);
@@ -606,9 +1232,9 @@ app.post('/api/purchases', (req, res) => {
   let borrowedFromName = sanitizeText(req.body?.borrowed_from_name, 100);
 
   if (fundingAccountId) {
-    const acct = db.prepare('SELECT id, name FROM funding_accounts WHERE id = ?').get(fundingAccountId) as
-      | {id: number; name: string}
-      | undefined;
+    const acct = db
+      .prepare('SELECT id, name FROM funding_accounts WHERE id = ? AND user_id = ?')
+      .get(fundingAccountId, userId) as {id: number; name: string} | undefined;
     if (!acct) {
       res.status(400).json({error: 'Selected funding account does not exist.'});
       return;
@@ -626,18 +1252,17 @@ app.post('/api/purchases', (req, res) => {
   const initialRef = sanitizeText(req.body?.initial_reference_code, 60);
 
   const tx = db.transaction(() => {
-    // Auto-create funding account if user typed a new custom account name without selecting an ID
     if (!fundingAccountId) {
       const existingAcct = db
-        .prepare('SELECT id, name FROM funding_accounts WHERE LOWER(name) = LOWER(?)')
-        .get(borrowedFromName) as {id: number; name: string} | undefined;
+        .prepare('SELECT id, name FROM funding_accounts WHERE user_id = ? AND LOWER(name) = LOWER(?)')
+        .get(userId, borrowedFromName) as {id: number; name: string} | undefined;
       if (existingAcct) {
         fundingAccountId = existingAcct.id;
         borrowedFromName = existingAcct.name;
       } else {
         const acctInfo = db
-          .prepare("INSERT INTO funding_accounts (name, account_type, notes) VALUES (?, 'other', '')")
-          .run(borrowedFromName);
+          .prepare("INSERT INTO funding_accounts (user_id, name, account_type, notes) VALUES (?, ?, 'other', '')")
+          .run(userId, borrowedFromName);
         fundingAccountId = Number(acctInfo.lastInsertRowid);
       }
     }
@@ -645,10 +1270,11 @@ app.post('/api/purchases', (req, res) => {
     const info = db
       .prepare(
         `INSERT INTO product_purchases
-          (product_name, category, merchant, total_price_idr, funding_account_id, borrowed_from_name, purchase_date, due_date, wishlist_item_id, status, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'paying', ?)`
+          (user_id, product_name, category, merchant, total_price_idr, funding_account_id, borrowed_from_name, purchase_date, due_date, wishlist_item_id, status, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paying', ?)`
       )
       .run(
+        userId,
         productName,
         category,
         merchant,
@@ -664,15 +1290,19 @@ app.post('/api/purchases', (req, res) => {
     const purchaseId = Number(info.lastInsertRowid);
 
     if (wishlistItemId) {
-      db.prepare("UPDATE wishlist_items SET status = 'purchased' WHERE id = ?").run(wishlistItemId);
+      db.prepare("UPDATE wishlist_items SET status = 'purchased' WHERE id = ? AND user_id = ?").run(
+        wishlistItemId,
+        userId
+      );
     }
 
     if (initialPaymentIdr > 0) {
       db.prepare(
         `INSERT INTO payment_records
-          (product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`
+          (user_id, product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`
       ).run(
+        userId,
         productName,
         category,
         initialPaymentIdr,
@@ -694,15 +1324,16 @@ app.post('/api/purchases', (req, res) => {
   res.status(201).json(tx());
 });
 
-app.put('/api/purchases/:id', (req, res) => {
+app.put('/api/purchases/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid purchase id.'});
     return;
   }
-  const existing = db.prepare('SELECT * FROM product_purchases WHERE id = ?').get(id) as
-    | Record<string, unknown>
-    | undefined;
+  const existing = db
+    .prepare('SELECT * FROM product_purchases WHERE id = ? AND user_id = ?')
+    .get(id, userId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({error: 'Product purchase not found.'});
     return;
@@ -742,9 +1373,9 @@ app.put('/api/purchases/:id', (req, res) => {
       : String(existing.borrowed_from_name);
 
   if (fundingAccountId) {
-    const acct = db.prepare('SELECT name FROM funding_accounts WHERE id = ?').get(fundingAccountId) as
-      | {name: string}
-      | undefined;
+    const acct = db
+      .prepare('SELECT name FROM funding_accounts WHERE id = ? AND user_id = ?')
+      .get(fundingAccountId, userId) as {name: string} | undefined;
     if (acct) borrowedFromName = acct.name;
   }
 
@@ -758,7 +1389,7 @@ app.put('/api/purchases/:id', (req, res) => {
       `UPDATE product_purchases
        SET product_name = ?, category = ?, merchant = ?, total_price_idr = ?,
            funding_account_id = ?, borrowed_from_name = ?, purchase_date = ?, due_date = ?, notes = ?
-       WHERE id = ?`
+       WHERE id = ? AND user_id = ?`
     ).run(
       productName,
       category,
@@ -769,7 +1400,8 @@ app.put('/api/purchases/:id', (req, res) => {
       purchaseDate,
       dueDate,
       notes,
-      id
+      id,
+      userId
     );
     recalculatePurchaseStatus(id);
     return db.prepare('SELECT * FROM product_purchases WHERE id = ?').get(id);
@@ -778,13 +1410,16 @@ app.put('/api/purchases/:id', (req, res) => {
   res.json(tx());
 });
 
-app.post('/api/purchases/:id/payments', (req, res) => {
+app.post('/api/purchases/:id/payments', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const purchaseId = toSafePositiveInt(req.params.id);
   if (purchaseId === null) {
     res.status(400).json({error: 'Invalid purchase id.'});
     return;
   }
-  const purchase = db.prepare('SELECT * FROM product_purchases WHERE id = ?').get(purchaseId) as
+  const purchase = db
+    .prepare('SELECT * FROM product_purchases WHERE id = ? AND user_id = ?')
+    .get(purchaseId, userId) as
     | {
         id: number;
         product_name: string;
@@ -825,10 +1460,11 @@ app.post('/api/purchases/:id/payments', (req, res) => {
     const info = db
       .prepare(
         `INSERT INTO payment_records
-          (product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (user_id, product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
+        userId,
         purchase.product_name,
         purchase.category,
         amountIdr,
@@ -854,13 +1490,14 @@ app.post('/api/purchases/:id/payments', (req, res) => {
   res.status(201).json(tx());
 });
 
-app.delete('/api/purchases/:id', (req, res) => {
+app.delete('/api/purchases/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid purchase id.'});
     return;
   }
-  const result = db.prepare('DELETE FROM product_purchases WHERE id = ?').run(id);
+  const result = db.prepare('DELETE FROM product_purchases WHERE id = ? AND user_id = ?').run(id, userId);
   if (result.changes === 0) {
     res.status(404).json({error: 'Product purchase not found.'});
     return;
@@ -869,7 +1506,8 @@ app.delete('/api/purchases/:id', (req, res) => {
 });
 
 // Payment Records CRUD
-app.post('/api/payments', (req, res) => {
+app.post('/api/payments', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const productName = sanitizeText(req.body?.product_name, 140);
   const category = sanitizeText(req.body?.category, 60) || 'Product Purchase';
   const amountIdr = toSafePositiveInt(req.body?.amount_idr, false);
@@ -902,14 +1540,25 @@ app.post('/api/payments', (req, res) => {
     return;
   }
 
+  if (productPurchaseId) {
+    const ownedPurchase = db
+      .prepare('SELECT id FROM product_purchases WHERE id = ? AND user_id = ?')
+      .get(productPurchaseId, userId);
+    if (!ownedPurchase) {
+      res.status(404).json({error: 'Linked purchase not found.'});
+      return;
+    }
+  }
+
   const tx = db.transaction(() => {
     const info = db
       .prepare(
         `INSERT INTO payment_records
-          (product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (user_id, product_name, category, amount_idr, payment_date, payment_method, merchant, reference_code, payment_type, status, wishlist_item_id, product_purchase_id, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
+        userId,
         productName,
         category,
         amountIdr,
@@ -934,13 +1583,16 @@ app.post('/api/payments', (req, res) => {
   res.status(201).json(tx());
 });
 
-app.put('/api/payments/:id', (req, res) => {
+app.put('/api/payments/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid payment id.'});
     return;
   }
-  const existing = db.prepare('SELECT * FROM payment_records WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const existing = db
+    .prepare('SELECT * FROM payment_records WHERE id = ? AND user_id = ?')
+    .get(id, userId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({error: 'Payment record not found.'});
     return;
@@ -977,8 +1629,21 @@ app.put('/api/payments/:id', (req, res) => {
       `UPDATE payment_records
        SET product_name = ?, category = ?, amount_idr = ?, payment_date = ?, payment_method = ?,
            merchant = ?, reference_code = ?, payment_type = ?, status = ?, notes = ?
-       WHERE id = ?`
-    ).run(productName, category, amountIdr, paymentDate, paymentMethod, merchant, referenceCode, paymentType, status, notes, id);
+       WHERE id = ? AND user_id = ?`
+    ).run(
+      productName,
+      category,
+      amountIdr,
+      paymentDate,
+      paymentMethod,
+      merchant,
+      referenceCode,
+      paymentType,
+      status,
+      notes,
+      id,
+      userId
+    );
 
     if (existing.product_purchase_id) {
       recalculatePurchaseStatus(Number(existing.product_purchase_id));
@@ -989,22 +1654,23 @@ app.put('/api/payments/:id', (req, res) => {
   res.json(tx());
 });
 
-app.delete('/api/payments/:id', (req, res) => {
+app.delete('/api/payments/:id', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.userId!;
   const id = toSafePositiveInt(req.params.id);
   if (id === null) {
     res.status(400).json({error: 'Invalid payment id.'});
     return;
   }
   const existing = db
-    .prepare('SELECT product_purchase_id FROM payment_records WHERE id = ?')
-    .get(id) as {product_purchase_id: number | null} | undefined;
+    .prepare('SELECT product_purchase_id FROM payment_records WHERE id = ? AND user_id = ?')
+    .get(id, userId) as {product_purchase_id: number | null} | undefined;
   if (!existing) {
     res.status(404).json({error: 'Payment record not found.'});
     return;
   }
 
   const tx = db.transaction(() => {
-    db.prepare('DELETE FROM payment_records WHERE id = ?').run(id);
+    db.prepare('DELETE FROM payment_records WHERE id = ? AND user_id = ?').run(id, userId);
     if (existing.product_purchase_id) {
       recalculatePurchaseStatus(existing.product_purchase_id);
     }
