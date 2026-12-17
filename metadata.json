@@ -1,0 +1,6 @@
+{
+  "name": "Kova",
+  "description": "Personal finance PWA for IDR subscription reminders, wishlist budget allocation, and product payment records.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
