@@ -2,8 +2,8 @@ import 'dotenv/config';
 import crypto from 'crypto';
 import express, {type NextFunction, type Request, type Response} from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
-import {createServer as createViteServer} from 'vite';
 import {
   assignOrphanDataToUser,
   db,
@@ -16,7 +16,11 @@ import {
 seedInitialData();
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+const parsedPort = Number(process.env.PORT);
+const PORT =
+  Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+    ? Math.trunc(parsedPort)
+    : 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 app.use(express.json({limit: '1mb'}));
@@ -1680,12 +1684,23 @@ app.delete('/api/payments/:id', requireAuth, (req: AuthedRequest, res) => {
   res.json({deleted: true, id});
 });
 
+app.use('/api', (_req, res) => {
+  res.status(404).json({error: 'API route not found.'});
+});
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve('dist/index.html'));
+  const httpServer = http.createServer(app);
 
   if (!isProd) {
+    const {createServer: createViteServer} = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : true,
+        ws: {server: httpServer},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1697,8 +1712,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kova server listening on http://localhost:${PORT}`);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kova server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

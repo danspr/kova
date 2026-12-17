@@ -1,0 +1,16 @@
+services:
+  kova:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kova
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+    volumes:
+      - kova_data:/app/data
+
+volumes:
+  kova_data:
